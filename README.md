@@ -61,6 +61,11 @@ role = "operator"
 publish = ["browser.*", "fdc3.channel.*"]
 ```
 
+Leave `addr` out of the browser's `[peer]`: the browser dials the node, and
+the node calls it back over that connection, so **a browser is called while
+it is connected** (otherwise the call fails within its 30 s). A node with a
+private network key (`pnet`) does not take browsers.
+
 In **Options**, add the node with its address and peer id
 (`/ip4/127.0.0.1/tcp/4002/ws/p2p/12D3KooW…`) and the most it may do in the
 browser: a `viewer` lists and reads scripts and tabs, an `operator` also

@@ -285,6 +285,8 @@ export class MeshNode {
         if (atLeast(request.role, role) && request.role !== role) throw new Error(`it may be at most ${role} here`)
         role = request.role
       }
+      // A node with a CA shows its chain first; the browser takes none, and the node goes on.
+      if (request.method === 'mesh.cert') throw new Error('no certificates: this browser is allowed by peer id')
       const found = this.methods.get(request.method)
       if (!found) throw new Error(`no method ${request.method}`)
       if (!atLeast(role, found.role)) throw new Error(`${request.method} needs ${found.role}, not ${role}`)
