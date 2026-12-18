@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.zip
+*.xpi
+.web-extension-id
+web-ext-artifacts/
+coverage/
+
+# plans
+plans/
+PLAN.md
+*.plan.md

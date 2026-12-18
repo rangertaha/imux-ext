@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>imux scripts</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="editor">
+    <aside>
+      <div class="row"><h1 class="grow">Scripts</h1></div>
+      <div class="row" style="margin: 8px 0">
+        <button id="new-action">+ Action</button>
+        <button id="new-emitter">+ Emitter</button>
+      </div>
+      <ul id="list"></ul>
+      <h2>Import / export</h2>
+      <div class="row">
+        <button id="export">Export</button>
+        <label class="row" style="margin: 0"><input id="import" type="file" accept="application/json"></label>
+      </div>
+      <div id="list-problems" class="problems"></div>
+    </aside>
+    <main>
+      <div id="banner" class="banner" hidden></div>
+      <div id="form" hidden>
+        <div class="row">
+          <input id="name" class="grow" placeholder="Name" aria-label="Name">
+          <label class="check" style="margin: 0"><input id="enabled" type="checkbox"> on</label>
+          <button id="save">Save</button>
+          <button id="show-history">History</button>
+          <button id="delete">Delete</button>
+        </div>
+        <small id="state"></small>
+        <div class="grid2">
+          <div>
+            <label for="sid">Id</label><input id="sid" placeholder="made from the name">
+            <label for="kind">Kind</label>
+            <select id="kind"><option value="action">action: runs when asked, returns a result</option><option value="emitter">emitter: runs on triggers, emits data</option></select>
+            <label for="urls">URL patterns (regular expressions, one a line)</label>
+            <textarea id="urls" rows="3"></textarea>
+            <label for="description">Description</label><input id="description">
+          </div>
+          <div>
+            <label for="triggers">Triggers (emitters): load · url · interval MS · mutation SELECTOR · event NAME</label>
+            <textarea id="triggers" rows="3" placeholder="load&#10;event tabs.activated&#10;event mesh:build.done&#10;event fdc3:fdc3.instrument"></textarea>
+            <label for="intents">FDC3 intents handled (actions), comma-separated</label><input id="intents" placeholder="ViewChart, ViewQuote">
+            <div class="grid2">
+              <div><label for="fdc3Channel">Emit to FDC3 channel</label><input id="fdc3Channel" placeholder="fdc3.channel.1"></div>
+              <div><label for="contextType">as context type</label><input id="contextType" placeholder="fdc3.instrument"></div>
+              <div><label for="topic">Emit to mesh topic</label><input id="topic" placeholder="browser.prices"></div>
+              <div><label for="stream">Emit to stream</label><input id="stream" placeholder="prices"></div>
+            </div>
+          </div>
+        </div>
+        <div id="problems" class="problems"></div>
+        <div id="code"></div>
+        <ul id="history"></ul>
+      </div>
+    </main>
+    <section class="tester">
+      <h1>Test</h1>
+      <label for="tab">In tab (● matches the patterns)</label>
+      <div class="row"><select id="tab" class="grow"></select><button id="reload-tabs" title="Reload the tab list">↻</button></div>
+      <label for="params">Params (JSON, as imux.params)</label>
+      <textarea id="params" rows="3">{}</textarea>
+      <div class="row" style="margin-top: 8px"><button id="run" class="primary">Run unsaved code</button></div>
+      <h2>Result</h2>
+      <div id="result"></div>
+      <h2>Emitted</h2>
+      <div id="emits"></div>
+      <h2>Log</h2>
+      <div id="logs"></div>
+    </section>
+  </div>
+  <script src="editor.js" type="module"></script>
+</body>
+</html>

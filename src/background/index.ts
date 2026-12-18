@@ -1,0 +1,223 @@
+// The background: the script store, the runtime in pages, the FDC3 agent and
+// the mesh node, joined up.
+
+import browser from 'webextension-polyfill'
+import { Store } from '../scripts/store.js'
+import { ScriptHost, type Emitted } from '../scripts/host.js'
+import { MeshNode, type Audit } from '../mesh/node.js'
+import { methods } from './methods.js'
+import { Streams } from './streams.js'
+import { DesktopAgent } from '../fdc3/agent.js'
+import { isContext, type Context } from '../fdc3/protocol.js'
+import { load, onChanged, type Settings } from '../shared/settings.js'
+import { hasSiteAccess, userScripts } from '../shared/platform.js'
+import type { Answer, Ask, Tell } from '../shared/messages.js'
+import { matches } from '../scripts/model.js'
+
+const version = browser.runtime.getManifest().version
+const RELAY_ID = 'imux-fdc3-relay'
+
+const tell = (message: Tell): void => {
+  // No page open to hear it is fine.
+  browser.runtime.sendMessage(message).catch(() => undefined)
+}
+
+async function start(): Promise<void> {
+  let settings: Settings = await load()
+  const store = await Store.open()
+  const host = new ScriptHost(store)
+  const streams = new Streams()
+  const audit: Audit[] = []
+
+  const key = await MeshNode.key(
+    () => store.kvGet<Uint8Array>('mesh.key'),
+    (bytes) => store.kvSet('mesh.key', bytes),
+  )
+  const mesh: MeshNode = new MeshNode(
+    key,
+    methods({ store, host, streams, settings: () => settings, version, peerId: () => mesh.peerId }),
+  )
+  let fdc3Topics: string[] = []
+  const meshTopics = (): string[] => [...new Set([...settings.topics, ...fdc3Topics])]
+
+  let scriptsCache = await store.list()
+  const scriptsByIntent = (intent: string): { id: string; name: string }[] =>
+    scriptsCache.filter((s) => s.enabled && s.kind === 'action' && s.intents.includes(intent)).map((s) => ({ id: s.id, name: s.name }))
+
+  const agent = new DesktopAgent({
+    version,
+    scriptsFor: scriptsByIntent,
+    scriptIntents: () => [...new Set(scriptsCache.flatMap((s) => (s.kind === 'action' && s.enabled ? s.intents : [])))],
+    runScript: async (id, params) => {
+      const result = await host.run(id, params)
+      if (!result.ok) throw new Error(result.error ?? 'failed')
+      return result.value
+    },
+    publish: (topic, data) => mesh.publish(topic, data),
+    wantTopics: (topics) => {
+      fdc3Topics = topics
+      mesh.setTopics(meshTopics())
+    },
+    heard: (context, channelId) => host.event(`fdc3:${context.type}`, { context, channel: channelId }),
+  })
+
+  store.onChange((change) => {
+    void store.list().then((list) => (scriptsCache = list))
+    tell({ tell: 'scripts.changed' })
+    const id = change.kind === 'put' ? change.script.id : change.id
+    const by = change.kind === 'put' ? change.script.updatedBy : change.by
+    void mesh.publish('browser.script.changed', { browser: settings.name, id, kind: change.kind, by }).catch(() => undefined)
+  })
+
+  mesh.onAudit((entry) => {
+    audit.push(entry)
+    if (audit.length > 500) audit.splice(0, audit.length - 500)
+  })
+  mesh.onEvent((event) => {
+    if (event.topic.startsWith('fdc3.channel.')) agent.fromMesh(event.data, event.from)
+    host.event(`mesh:${event.topic}`, { data: event.data, from: event.from })
+  })
+
+  host.onEmit((emitted: Emitted) => void route(emitted))
+  host.onLog((id, line, runId) => tell({ tell: 'log', id, line, ...(runId ? { runId } : {}) }))
+
+  async function route(e: Emitted): Promise<void> {
+    tell({ tell: 'emitted', id: e.id, data: e.data, atMs: e.atMs, ...(e.runId ? { runId: e.runId } : {}) })
+    // A test run's emits are shown, not sent.
+    if (e.runId && e.id === 'test') return
+    const problems: string[] = []
+    if (e.dest.fdc3Channel) {
+      const context: Context = isContext(e.data) ? e.data : { type: e.dest.contextType ?? 'imux.data', data: e.data }
+      await agent.fromScript(e.dest.fdc3Channel, context, e.id).catch((err: Error) => problems.push(err.message))
+    }
+    if (e.dest.topic) {
+      await mesh.publish(e.dest.topic, { script: e.id, url: e.url, data: e.data }).catch((err: Error) => problems.push(err.message))
+    }
+    if (e.dest.stream) streams.push(e.dest.stream, { atMs: e.atMs, script: e.id, url: e.url, data: e.data })
+    for (const problem of problems) tell({ tell: 'log', id: e.id, line: { level: 'warn', text: `emit: ${problem}`, atMs: Date.now() } })
+  }
+
+  // Ports from the runtime come through onUserScriptConnect (the host listens); FDC3 relays through onConnect.
+  browser.runtime.onConnect.addListener((port) => agent.connected(port as never))
+
+  // Asks from the extension's pages, and the FDC3 relay's hello.
+  browser.runtime.onMessage.addListener((raw: unknown, sender: browser.Runtime.MessageSender) => {
+    const message = raw as Ask | { fdc3: 'hello' }
+    if ('fdc3' in message) return fdc3Hello(sender)
+    if (sender.id !== browser.runtime.id || !sender.url?.startsWith(browser.runtime.getURL(''))) return undefined
+    return answer(message).then(
+      (value): Answer => ({ ok: true, value }),
+      (err: Error): Answer => ({ ok: false, error: err.message }),
+    )
+  })
+
+  async function fdc3Hello(sender: browser.Runtime.MessageSender): Promise<boolean> {
+    const url = sender.url ?? ''
+    const tabId = sender.tab?.id
+    if (tabId === undefined || !matches({ urls: settings.fdc3Sites }, url)) return false
+    await browser.scripting.executeScript({
+      target: { tabId, frameIds: [sender.frameId ?? 0] },
+      files: ['fdc3-page.js'],
+      world: 'MAIN',
+      injectImmediately: true,
+    })
+    return true
+  }
+
+  async function answer(ask: Ask): Promise<unknown> {
+    switch (ask.ask) {
+      case 'scripts.list':
+        return store.list()
+      case 'scripts.get':
+        return store.get(ask.id)
+      case 'scripts.put':
+        return store.put(ask.script as never, 'local', ask.expected)
+      case 'scripts.delete':
+        return store.delete(ask.id, 'local')
+      case 'scripts.versions':
+        return store.versions(ask.id)
+      case 'scripts.run':
+        return host.run(ask.id, ask.params ?? {}, ask.tabId)
+      case 'scripts.test':
+        return host.test(ask.code, ask.kind, ask.tabId, ask.params ?? {}, ask.id ?? 'test')
+      case 'scripts.matching':
+        return host.matching(ask.url).map((s) => ({ id: s.id, name: s.name, kind: s.kind }))
+      case 'tabs.list':
+        return (await browser.tabs.query({})).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active }))
+      case 'mesh.status':
+        return mesh.status()
+      case 'mesh.reconnect':
+        await mesh.connect()
+        return mesh.status()
+      case 'mesh.audit':
+        return [...audit].reverse()
+      case 'userscripts.status': {
+        const { why } = await userScripts()
+        return { available: why === undefined, why: why ?? null }
+      }
+      case 'stream.read':
+        return streams.read(ask.name, ask.since ?? 0)
+    }
+  }
+
+  // Browser events: for scripts' triggers, and for the mesh.
+  const publish = (topic: string, data: unknown): void => {
+    void mesh.publish(topic, { browser: settings.name, ...(data as object) }).catch(() => undefined)
+  }
+  browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    host.event('tabs.activated', { tabId, windowId })
+  })
+  browser.tabs.onCreated.addListener((tab) => {
+    host.event('tabs.created', { tabId: tab.id, url: tab.url })
+    publish('browser.tab.opened', { tab: tab.id, url: tab.url })
+  })
+  browser.tabs.onRemoved.addListener((tabId) => {
+    host.event('tabs.removed', { tabId })
+    publish('browser.tab.closed', { tab: tabId })
+  })
+  browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+    if (change.status !== 'complete') return
+    host.event('tabs.loaded', { tabId, url: tab.url, title: tab.title })
+    publish('browser.tab.navigated', { tab: tabId, url: tab.url, title: tab.title })
+  })
+  browser.windows.onFocusChanged.addListener((windowId) => host.event('windows.focused', { windowId }))
+
+  // The FDC3 relay is in pages only while some site is given FDC3 (and sites may be reached).
+  async function syncRelay(): Promise<void> {
+    const want = settings.fdc3Sites.length > 0 && (await hasSiteAccess())
+    const have = (await browser.scripting.getRegisteredContentScripts({ ids: [RELAY_ID] })).length > 0
+    if (want && !have) {
+      await browser.scripting.registerContentScripts([
+        { id: RELAY_ID, matches: ['<all_urls>'], js: ['fdc3-relay.js'], runAt: 'document_start', allFrames: true, persistAcrossSessions: true },
+      ])
+    } else if (!want && have) {
+      await browser.scripting.unregisterContentScripts({ ids: [RELAY_ID] })
+    }
+  }
+
+  // Settings change: the mesh follows.
+  onChanged((next) => {
+    settings = next
+    void syncRelay().catch((err: Error) => console.error('imux: the FDC3 relay:', err.message))
+    void mesh.setNodes(settings.nodes).then(() => tell({ tell: 'mesh.changed' }))
+    mesh.setTopics(meshTopics())
+  })
+  browser.permissions.onAdded.addListener(() => void host.refresh().then(syncRelay))
+  browser.permissions.onRemoved.addListener(() => void host.refresh().then(syncRelay))
+
+  // A worker put to sleep loses its connections: an alarm brings them back.
+  browser.alarms.create('imux-reconnect', { periodInMinutes: 1 })
+  browser.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === 'imux-reconnect') void mesh.connect().then(() => tell({ tell: 'mesh.changed' }))
+  })
+
+  await host.start()
+  await syncRelay().catch((err: Error) => console.error('imux: the FDC3 relay:', err.message))
+  fdc3Topics = agent.topics()
+  mesh.setTopics(meshTopics())
+  await mesh.setNodes(settings.nodes)
+  await mesh.start().catch((err: Error) => console.error('imux: the mesh did not start:', err))
+  tell({ tell: 'mesh.changed' })
+}
+
+void start().catch((err: unknown) => console.error('imux: the background did not start', err))

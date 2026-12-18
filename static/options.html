@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>imux options</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="options">
+    <h1>imux</h1>
+
+    <h2>This browser</h2>
+    <label for="name">Name (letters, digits, - and _)</label><input id="name">
+    <label>Peer id</label><code id="peer"></code>
+    <label>Allow it on a node</label>
+    <pre id="add-command"></pre>
+    <div class="row" style="margin-top: 6px"><button id="copy">Copy</button></div>
+
+    <h2>Nodes</h2>
+    <small>Each node needs a WebSocket listener: <code>listen = ["/ip4/127.0.0.1/tcp/4002/ws"]</code> in its mesh.toml. The role is the most it may do here.</small>
+    <div id="nodes" style="margin-top: 8px"></div>
+    <div class="row"><button id="add-node">+ Node</button><button id="reconnect">Reconnect</button></div>
+    <ul id="status" style="margin-top: 8px"></ul>
+
+    <h2>Scripts</h2>
+    <div class="row"><span id="access" class="grow"></span><button id="grant" class="primary" hidden>Allow</button></div>
+    <label class="check"><input id="remoteEdit" type="checkbox"> Nodes may change and delete scripts (operators)</label>
+    <label class="check"><input id="remoteRun" type="checkbox"> Nodes may run actions and open, focus and close tabs (operators)</label>
+    <label class="check"><input id="pageRead" type="checkbox"> Nodes may read pages' text and take screenshots (operators)</label>
+
+    <h2>Mesh topics</h2>
+    <label for="topics">Taken in for scripts' <code>event mesh:TOPIC</code> triggers, one a line</label>
+    <textarea id="topics" rows="3" placeholder="build.done"></textarea>
+
+    <h2>FDC3</h2>
+    <label for="fdc3Sites">Pages given window.fdc3: URL regular expressions, one a line</label>
+    <textarea id="fdc3Sites" rows="3" placeholder="^https://app\.example\.com/"></textarea>
+
+    <div class="row" style="margin-top: 16px"><button id="save" class="primary">Save</button><span id="saved" class="ok"></span></div>
+    <div id="problems" class="problems"></div>
+
+    <h2>Calls from the mesh</h2>
+    <ul id="audit"></ul>
+  </div>
+  <script src="options.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fbfbfa;
+  --fg: #1d1d1b;
+  --muted: #6b6b66;
+  --line: #deded8;
+  --panel: #ffffff;
+  --accent: #2f6f4f;
+  --error: #b3261e;
+  --warn: #8a5a00;
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #181816; --fg: #e8e8e3; --muted: #9a9a92; --line: #33332f; --panel: #1f1f1c; --accent: #6fbf8f; --error: #f2b8b5; --warn: #e9c46a; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); }
+h1 { font-size: 16px; margin: 0; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 6px; }
+button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+input, select, textarea { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); width: 100%; }
+textarea { font-family: ui-monospace, 'JetBrains Mono', monospace; font-size: 12px; resize: vertical; }
+input[type=checkbox] { width: auto; }
+label { display: block; font-size: 12px; color: var(--muted); margin-top: 8px; }
+label.check { display: flex; gap: 6px; align-items: center; color: var(--fg); font-size: 14px; }
+pre, code { font-family: ui-monospace, 'JetBrains Mono', monospace; font-size: 12px; }
+pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+ul { list-style: none; margin: 0; padding: 0; }
+small { color: var(--muted); }
+.ok { color: var(--accent); }
+.error, .refused { color: var(--error); }
+.problems { color: var(--error); white-space: pre-wrap; font-size: 12px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.grow { flex: 1; }
+.kind { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; font-size: 11px; font-weight: 600; color: var(--bg); background: var(--accent); }
+.kind.emitter { background: var(--warn); }
+.off { color: var(--muted); text-decoration: line-through; }
+.empty { color: var(--muted); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+.dot.on { background: var(--accent); }
+
+/* Editor */
+.editor { display: grid; grid-template-columns: 240px 1fr 380px; height: 100vh; }
+.editor > * { overflow: auto; padding: 12px; }
+.editor aside { border-right: 1px solid var(--line); }
+.editor .tester { border-left: 1px solid var(--line); }
+#list li { display: flex; gap: 6px; align-items: center; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+#list li small { margin-left: auto; }
+#list li:hover { background: var(--panel); }
+#list li.on { background: var(--panel); outline: 1px solid var(--line); }
+#code { border: 1px solid var(--line); border-radius: 6px; margin-top: 8px; min-height: 320px; }
+#code .cm-editor { height: 100%; min-height: 320px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.banner { background: var(--panel); border: 1px solid var(--warn); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
+#result { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; min-height: 40px; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; }
+.log { font-family: ui-monospace, monospace; font-size: 12px; border-bottom: 1px solid var(--line); padding: 2px 0; white-space: pre-wrap; }
+.log.warn { color: var(--warn); }
+.log.error { color: var(--error); }
+#emits pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; margin-bottom: 4px; }
+#history li { font-size: 12px; padding: 2px 0; }
+
+/* Popup */
+.popup { width: 340px; padding: 12px; }
+.popup li { display: flex; gap: 6px; align-items: center; padding: 3px 0; }
+.popup li span:nth-child(2) { flex: 1; }
+.popup #result { margin-top: 8px; max-height: 160px; overflow: auto; }
+
+/* Options */
+.options { max-width: 820px; margin: 0 auto; padding: 20px; }
+.node { display: grid; grid-template-columns: 120px 1fr 110px auto; gap: 6px; margin-bottom: 6px; }
+#audit li { font-family: ui-monospace, monospace; font-size: 12px; }

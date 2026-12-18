@@ -1,0 +1,60 @@
+{
+  "name": "imux-ext",
+  "version": "0.1.0",
+  "description": "A Firefox and Chrome extension that makes the browser a node on the imux mesh: URL-targeted action and emitter scripts, and an FDC3 desktop agent",
+  "license": "GPL-3.0-or-later",
+  "author": "Rangertaha",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rangertaha/imux-ext.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . && web-ext lint --source-dir dist/firefox",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run build && npm run lint && npm test",
+    "package": "node build.mjs --zip"
+  },
+  "dependencies": {
+    "@chainsafe/libp2p-noise": "17.0.0",
+    "@chainsafe/libp2p-yamux": "8.0.1",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/state": "6.7.6",
+    "@finos/fdc3": "3.0.1",
+    "@libp2p/crypto": "5.2.1",
+    "@libp2p/gossipsub": "17.2.7",
+    "@libp2p/identify": "4.1.21",
+    "@libp2p/peer-id": "6.0.19",
+    "@libp2p/websockets": "10.1.29",
+    "@multiformats/multiaddr": "13.0.3",
+    "acorn": "8.19.2",
+    "codemirror": "6.0.2",
+    "idb": "8.0.4",
+    "libp2p": "3.5.6",
+    "webextension-polyfill": "0.12.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/chrome": "0.3.10",
+    "@types/webextension-polyfill": "0.12.6",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "fake-indexeddb": "6.2.9",
+    "globals": "17.15.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2",
+    "web-ext": "10.10.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}
