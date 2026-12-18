@@ -54,5 +54,15 @@ export function atLeast(role: Role, needed: Role): boolean {
 }
 
 export function isRole(role: string): role is Role {
-  return role in RANK
+  return Object.hasOwn(RANK, role)
+}
+
+/**
+ * The role a call is made with: the one asked for when lower than the
+ * caller's own, else its own (roles only go down; imux-mesh's guard).
+ */
+export function callRole(own: Role, asked: string): Role {
+  if (asked === '') return own
+  if (!isRole(asked)) throw new Error(`no role ${asked}`)
+  return atLeast(asked, own) ? own : asked
 }

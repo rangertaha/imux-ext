@@ -25,7 +25,7 @@ import {
   readFramed,
   type Response,
 } from './wire.js'
-import { Replays, atLeast, fresh, isRole, isTopic, type Role } from './guard.js'
+import { Replays, atLeast, callRole, fresh, isTopic, type Role } from './guard.js'
 import type { NodeEntry } from '../shared/settings.js'
 
 /** How long a call waits for its answer, as imux-mesh's do. */
@@ -279,12 +279,7 @@ export class MeshNode {
       if (stale) throw new Error(stale)
       if (request.id.length !== 16) throw new Error('its id is not 16 bytes')
       if (!this.replays.first(request.id, now)) throw new Error('it is a replay')
-      let role = entry.role
-      if (request.role !== '') {
-        if (!isRole(request.role)) throw new Error(`no role ${request.role}`)
-        if (atLeast(request.role, role) && request.role !== role) throw new Error(`it may be at most ${role} here`)
-        role = request.role
-      }
+      const role = callRole(entry.role, request.role)
       // A node with a CA shows its chain first; the browser takes none, and the node goes on.
       if (request.method === 'mesh.cert') throw new Error('no certificates: this browser is allowed by peer id')
       const found = this.methods.get(request.method)

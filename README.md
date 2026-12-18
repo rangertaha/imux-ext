@@ -49,11 +49,15 @@ permission (Firefox asks; Chrome has the switch) and access to sites.
 ## Join a mesh
 
 A browser cannot speak raw TCP or QUIC, so the node it joins listens on a
-WebSocket too (`ws` on localhost, `tls/ws` from elsewhere):
+WebSocket too: on `127.0.0.1`, with a TLS proxy (Caddy, nginx) in front of it
+for browsers on other machines. The listener came with imux's
+[PR #46](https://github.com/rangertaha/imux/pull/46).
 
 ```toml
 # ~/.config/imux/mesh.toml
 listen = ["/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/127.0.0.1/tcp/4002/ws"]
+# The browser's events this node takes: topics, not patterns.
+subscribe = ["browser.tab.opened", "browser.tab.navigated", "browser.script.changed", "fdc3.channel.1"]
 
 [peer.firefox]
 id = "12D3KooW…"                        # Options shows the browser's peer id

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Replays, atLeast, fresh, isTopic, topicWord } from '../src/mesh/guard.js'
+import { Replays, atLeast, callRole, fresh, isTopic, topicWord } from '../src/mesh/guard.js'
 import { meshTopic } from '../src/fdc3/agent.js'
 
 describe('guard', () => {
@@ -25,6 +25,14 @@ describe('guard', () => {
     expect(isTopic('a..b')).toBe(false)
     expect(isTopic('')).toBe(false)
     expect(topicWord('my channel/1')).toBe('my_channel_1')
+  })
+
+  it('lowers the role of a call, never raises it', () => {
+    expect(callRole('viewer', 'admin')).toBe('viewer')
+    expect(callRole('operator', 'viewer')).toBe('viewer')
+    expect(callRole('operator', '')).toBe('operator')
+    expect(() => callRole('operator', 'root')).toThrow(/no role/)
+    expect(() => callRole('operator', 'toString')).toThrow(/no role/)
   })
 
   it('ranks roles', () => {
