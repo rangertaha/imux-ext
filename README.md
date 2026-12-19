@@ -24,7 +24,8 @@ agent whose channels reach every node.
   tester that runs unsaved code in any open tab. imux can list, read, change
   and run them over the mesh, with a version check so neither side
   overwrites the other.
-- **FDC3**: pages you choose get `window.fdc3` (user and app channels,
+- **FDC3**: pages you choose, by a pattern that starts with their origin
+  (`^https://app\.example\.com/`), get `window.fdc3` (user and app channels,
   intents, `fdc3Ready`). Channels travel the mesh as `fdc3.channel.*` topics,
   so a context broadcast in one browser reaches others and imux.
 
@@ -73,7 +74,8 @@ private network key (`pnet`) does not take browsers.
 In **Options**, add the node with its address and peer id
 (`/ip4/127.0.0.1/tcp/4002/ws/p2p/12D3KooW…`) and the most it may do in the
 browser: a `viewer` lists and reads scripts and tabs, an `operator` also
-changes and runs them. Three switches turn off editing, running, and reading
+changes and runs them, and only an operator's events (its gossip) are taken,
+since they fire scripts and reach FDC3 channels. Three switches turn off editing, running, and reading
 pages from the mesh altogether. Every call from the mesh is kept in the
 audit list there.
 
@@ -89,7 +91,7 @@ What the browser answers on `/imux/mesh/call/0`:
 | `browser.script.put` | operator | makes or changes one: `{"script":{…},"version":N}` refuses unless it is at N |
 | `browser.script.delete` | operator | `{"id"}` |
 | `browser.script.run` | operator | runs an action: `{"id","params"?,"tab"?}` |
-| `browser.script.test` | operator | runs code unsaved: `{"code","tab","params"?}` |
+| `browser.script.test` | operator | runs code unsaved: `{"code","tab","params"?}` (editing and running both on) |
 | `browser.stream.list` / `read` | viewer | what emitters kept: `{"name","since"?}` |
 | `browser.tabs` | viewer | open tabs |
 | `browser.open` / `focus` / `close` | operator | `{"url"}`, `{"tab"}` |
