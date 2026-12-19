@@ -5,7 +5,7 @@
 import browser from 'webextension-polyfill'
 import { matches, type Destination, type Script, type ScriptKind } from './model.js'
 import type { Store } from './store.js'
-import { userScripts } from '../shared/platform.js'
+import { userScripts, type UserScriptsApi } from '../shared/platform.js'
 import { RUNTIME_PORT, type FromPage, type LogLine, type PageScript, type ToPage } from '../shared/messages.js'
 
 interface RawPort {
@@ -147,7 +147,27 @@ export class ScriptHost {
     } else if (!on && present) {
       await api.unregister({ ids: [RUNTIME_ID] })
     }
+    // Registering reaches only pages loaded from now on; open ones are given
+    // the runtime where the browser allows it (it loads only once a page).
+    if (on && !this.registered) this.inject(api)
     this.registered = on
+  }
+
+  private inject(api: UserScriptsApi): void {
+    const { execute } = api
+    if (!execute) return
+    void browser.tabs.query({ url: ['http://*/*', 'https://*/*'] }).then((tabs) => {
+      for (const tab of tabs) {
+        if (tab.id === undefined) continue
+        execute
+          .call(api, {
+            target: { tabId: tab.id, allFrames: true },
+            js: [{ file: 'runtime.js' }],
+            world: 'USER_SCRIPT',
+          })
+          .catch(() => undefined)
+      }
+    })
   }
 
   private connected(port: RawPort): void {
@@ -221,13 +241,24 @@ export class ScriptHost {
     const tops = [...this.pages].filter((p) => p.top && p.scripts.has(script.id))
     if (tabId !== undefined) {
       const page = tops.find((p) => p.tabId === tabId)
-      if (!page) throw new Error(`${script.id} is not loaded in tab ${tabId} (does its URL match?)`)
+      if (!page) throw new Error((await this.stale(script, [tabId])) ?? `${script.id} is not loaded in tab ${tabId} (does its URL match?)`)
       return page
     }
     const [active] = await browser.tabs.query({ active: true, lastFocusedWindow: true })
     const page = tops.find((p) => p.tabId === active?.id) ?? tops[0]
-    if (!page) throw new Error(this.unavailable ?? `no open tab matches ${script.id}'s URL patterns`)
+    if (!page) throw new Error(this.unavailable ?? (await this.stale(script)) ?? `no open tab matches ${script.id}'s URL patterns`)
     return page
+  }
+
+  /** Why tabs the script matches have no runtime: they were open before it was registered. */
+  private async stale(script: Script, only?: number[]): Promise<string | undefined> {
+    if (this.unavailable) return this.unavailable
+    const tabs = (await browser.tabs.query({})).filter(
+      (t) => t.id !== undefined && t.url !== undefined && matches(script, t.url) && (!only || only.includes(t.id)),
+    )
+    if (tabs.length === 0) return undefined
+    const ids = tabs.map((t) => t.id).join(', ')
+    return `${script.id} matches tab ${ids}, which was open before scripts were turned on: reload it`
   }
 
   private send(page: Page, run: { id: string; params: unknown; code?: string; kind?: ScriptKind }): Promise<RunResult> {

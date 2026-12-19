@@ -9,6 +9,13 @@ export interface UserScriptsApi {
   unregister(filter?: { ids?: string[] }): Promise<void>
   getScripts(filter?: { ids?: string[] }): Promise<{ id: string }[]>
   configureWorld(properties: { csp?: string; messaging?: boolean }): Promise<void> | void
+  /** Chrome 135 and later; Firefox has none, so pages open before need a reload there. */
+  execute?(injection: {
+    target: { tabId: number; allFrames?: boolean }
+    js: { file: string }[]
+    world?: 'USER_SCRIPT'
+    injectImmediately?: boolean
+  }): Promise<unknown>
 }
 
 interface Globals {

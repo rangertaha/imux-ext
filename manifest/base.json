@@ -11,5 +11,6 @@
   },
   "options_ui": { "page": "options.html", "open_in_tab": true },
   "permissions": ["storage", "tabs", "scripting", "alarms"],
-  "optional_host_permissions": ["<all_urls>"]
+  "optional_host_permissions": ["<all_urls>"],
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'self'" }
 }

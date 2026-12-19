@@ -112,6 +112,10 @@ export class MeshNode {
       connectionGater: {
         // Only the nodes it is given: no one else gets a connection.
         denyDialPeer: async (peer: PeerId) => !this.allowed(peer),
+        // libp2p's browser build refuses private addresses unless told
+        // otherwise, but a node on 127.0.0.1 or the LAN is the usual case,
+        // and the browser only dials the addresses it was given.
+        denyDialMultiaddr: async () => false,
         denyInboundEncryptedConnection: async (peer: PeerId) => !this.allowed(peer),
         denyOutboundEncryptedConnection: async (peer: PeerId) => !this.allowed(peer),
       },
