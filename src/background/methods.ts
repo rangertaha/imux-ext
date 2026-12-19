@@ -115,7 +115,8 @@ export function methods(ctx: MethodContext): Map<string, Method> {
       const kind = p['kind'] === 'emitter' ? 'emitter' : 'action'
       return ctx.host.test(text(p, 'code'), kind, tab, p['params'] ?? {})
     },
-    editing,
+    // It runs code in a page: as much running as it is editing.
+    () => editing() ?? running(),
   )
   add('browser.script.matching', 'viewer', async (params) =>
     ctx.host.matching(text(object(params), 'url')).map((s) => ({ id: s.id, name: s.name, kind: s.kind })),

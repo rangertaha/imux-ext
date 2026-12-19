@@ -32,6 +32,9 @@ export type Change =
   | { kind: 'put'; script: Script }
   | { kind: 'delete'; id: string; by: string }
 
+/** Where the version a deleted script had is kept. */
+const goneKey = (id: string): string => `gone:${id}`
+
 export class Store {
   private listeners = new Set<(change: Change) => void>()
 
@@ -69,10 +72,13 @@ export class Store {
    * other unseen.
    */
   async put(input: ScriptInput, by: string, expected?: number): Promise<Script> {
-    const tx = this.db.transaction(['scripts', 'versions'], 'readwrite')
+    const tx = this.db.transaction(['scripts', 'versions', 'kv'], 'readwrite')
     const scripts = tx.objectStore('scripts')
     const id = input.id ?? normalize(input).id
     const previous = await scripts.get(id)
+    // A script made again after a delete goes on from the deleted one's
+    // version: a write made against the old one is then refused, not taken.
+    const gone = previous ? 0 : (((await tx.objectStore('kv').get(goneKey(id))) as number | undefined) ?? 0)
     if (expected !== undefined && (previous?.version ?? 0) !== expected) {
       tx.abort()
       await tx.done.catch(() => undefined)
@@ -86,7 +92,7 @@ export class Store {
       await tx.done.catch(() => undefined)
       throw new Invalid(wrong)
     }
-    script.version = (previous?.version ?? 0) + 1
+    script.version = (previous?.version ?? gone) + 1
     script.updatedAt = Date.now()
     script.updatedBy = by
     await scripts.put(script)
@@ -100,8 +106,10 @@ export class Store {
   }
 
   async delete(id: string, by: string): Promise<boolean> {
-    const tx = this.db.transaction(['scripts', 'versions'], 'readwrite')
-    const had = (await tx.objectStore('scripts').get(id)) !== undefined
+    const tx = this.db.transaction(['scripts', 'versions', 'kv'], 'readwrite')
+    const was = await tx.objectStore('scripts').get(id)
+    const had = was !== undefined
+    if (was) await tx.objectStore('kv').put(was.version, goneKey(id))
     await tx.objectStore('scripts').delete(id)
     await tx.objectStore('versions').delete(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]))
     await tx.done

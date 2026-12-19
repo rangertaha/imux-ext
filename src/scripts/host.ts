@@ -8,17 +8,13 @@ import type { Store } from './store.js'
 import { userScripts, type UserScriptsApi } from '../shared/platform.js'
 import { RUNTIME_PORT, type FromPage, type LogLine, type PageScript, type ToPage } from '../shared/messages.js'
 
-interface RawPort {
+export interface RawPort {
   name: string
   sender?: { tab?: { id?: number }; frameId?: number; url?: string }
   postMessage(message: unknown): void
   onMessage: { addListener(listener: (message: unknown) => void): void }
   onDisconnect: { addListener(listener: () => void): void }
   disconnect(): void
-}
-
-interface RawRuntime {
-  onUserScriptConnect?: { addListener(listener: (port: RawPort) => void): void }
 }
 
 interface Page {
@@ -28,6 +24,8 @@ interface Page {
   href: string
   top: boolean
   scripts: Set<string>
+  /** Events its scripts listen for with `imux.on`. */
+  listens: Set<string>
 }
 
 export interface RunResult {
@@ -46,6 +44,8 @@ export interface Emitted {
   url: string
   tabId: number
   runId?: string
+  /** From the editor's tester: shown, not sent anywhere. */
+  test: boolean
   atMs: number
 }
 
@@ -59,16 +59,17 @@ export class ScriptHost {
   private emitListeners = new Set<(e: Emitted) => void>()
   private logListeners = new Set<(id: string, line: LogLine, runId?: string) => void>()
   private registered = false
+  /** Runs of unsaved code (the tester's). */
+  private testRuns = new Set<string>()
+  /** Refreshes one at a time: two at once could leave the runtime registered or not wrongly. */
+  private refreshing: Promise<void> = Promise.resolve()
   /** Why scripts cannot run here, if they cannot. */
   unavailable: string | undefined
 
   constructor(private readonly store: Store) {}
 
   async start(): Promise<void> {
-    const g = globalThis as { chrome?: { runtime?: RawRuntime }; browser?: { runtime?: RawRuntime } }
-    const runtime = g.browser?.runtime?.onUserScriptConnect ? g.browser.runtime : g.chrome?.runtime
-    runtime?.onUserScriptConnect?.addListener((port) => this.connected(port))
-    this.store.onChange(() => void this.refresh())
+    this.store.onChange(() => void this.refresh().catch((err: Error) => console.error('imux: scripts did not refresh:', err)))
     await this.refresh()
   }
 
@@ -83,10 +84,14 @@ export class ScriptHost {
   }
 
   /** Scripts changed: the runtime registered or not, and each page sent its own again. */
-  async refresh(): Promise<void> {
-    this.scripts = await this.store.list()
-    await this.register(this.scripts.some((s) => s.enabled))
-    for (const page of this.pages) this.sendScripts(page)
+  refresh(): Promise<void> {
+    const next = this.refreshing.then(async () => {
+      this.scripts = await this.store.list()
+      await this.register(this.scripts.some((s) => s.enabled))
+      for (const page of this.pages) this.sendScripts(page)
+    })
+    this.refreshing = next.catch(() => undefined)
+    return next
   }
 
   /** The enabled scripts whose patterns match `url`. */
@@ -119,7 +124,7 @@ export class ScriptHost {
       const wants = [...page.scripts].some((id) =>
         this.scripts.find((s) => s.id === id)?.triggers.some((t) => t.on === 'event' && t.name === name),
       )
-      if (wants) this.post(page, { t: 'event', name, data })
+      if (wants || page.listens.has(name)) this.post(page, { t: 'event', name, data })
     }
   }
 
@@ -170,7 +175,8 @@ export class ScriptHost {
     })
   }
 
-  private connected(port: RawPort): void {
+  /** A page's runtime connected (runtime.onUserScriptConnect, listened for by the background). */
+  connected(port: RawPort): void {
     if (port.name !== RUNTIME_PORT || port.sender?.tab?.id === undefined) return port.disconnect()
     const page: Page = {
       port,
@@ -179,23 +185,30 @@ export class ScriptHost {
       href: port.sender.url ?? '',
       top: (port.sender.frameId ?? 0) === 0,
       scripts: new Set(),
+      listens: new Set(),
     }
     this.pages.add(page)
     port.onMessage.addListener((raw) => this.heard(page, raw as FromPage))
-    port.onDisconnect.addListener(() => {
-      this.pages.delete(page)
-      for (const [runId, wait] of this.waiting) {
-        if (wait.page === page) this.settle(runId, { ok: false, error: 'the page went away', logs: [] })
-      }
-    })
+    port.onDisconnect.addListener(() => this.drop(page))
+  }
+
+  /** A page gone: its runs end now rather than at their timeout. */
+  private drop(page: Page): void {
+    this.pages.delete(page)
+    for (const [runId, wait] of this.waiting) {
+      if (wait.page === page) this.settle(runId, { ok: false, error: 'the page went away', logs: [] })
+    }
   }
 
   private heard(page: Page, message: FromPage): void {
     switch (message.t) {
       case 'hello':
+        // Which frame it is, the browser says (port.sender), not the page.
         page.href = message.href
-        page.top = message.top
         this.sendScripts(page)
+        break
+      case 'listen':
+        page.listens = new Set(Array.isArray(message.names) ? message.names.filter((n) => typeof n === 'string') : [])
         break
       case 'result':
         this.settle(message.runId, {
@@ -213,6 +226,7 @@ export class ScriptHost {
           url: page.href,
           tabId: page.tabId,
           atMs: Date.now(),
+          test: message.test === true || (message.runId !== undefined && this.testRuns.has(message.runId)),
           ...(message.runId ? { runId: message.runId } : {}),
         }
         for (const listener of this.emitListeners) listener(emitted)
@@ -263,6 +277,7 @@ export class ScriptHost {
 
   private send(page: Page, run: { id: string; params: unknown; code?: string; kind?: ScriptKind }): Promise<RunResult> {
     const runId = crypto.randomUUID()
+    if (run.code !== undefined) this.testRuns.add(runId)
     return new Promise((resolve) => {
       const timer = setTimeout(
         () => this.settle(runId, { ok: false, error: `no answer in ${RUN_WAIT_MS / 1000} s`, logs: [] }),
@@ -277,6 +292,7 @@ export class ScriptHost {
     const wait = this.waiting.get(runId)
     if (!wait) return
     this.waiting.delete(runId)
+    this.testRuns.delete(runId)
     clearTimeout(wait.timer)
     wait.resolve({ ...result, tabId: wait.page.tabId, url: wait.page.href })
   }
@@ -285,7 +301,7 @@ export class ScriptHost {
     try {
       page.port.postMessage(message)
     } catch {
-      this.pages.delete(page)
+      this.drop(page)
     }
   }
 }

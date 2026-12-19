@@ -36,7 +36,8 @@ export interface AgentHost {
   scriptsFor(intent: string): { id: string; name: string }[]
   /** Every intent an action script handles. */
   scriptIntents(): string[]
-  runScript(id: string, params: unknown): Promise<unknown>
+  /** Runs an action script: throws if it could not be run at all. */
+  runScript(id: string, params: unknown): Promise<{ ok: boolean; value?: unknown; error?: string }>
   /** Sends a channel's context to the mesh; resolves once sent. */
   publish(topic: string, data: unknown): Promise<void>
   /** The mesh topics the agent wants. */
@@ -65,7 +66,10 @@ export class DesktopAgent {
   private instances = new Set<Instance>()
   private appChannels = new Map<string, ChannelInfo>()
   private last = new Map<string, Map<string, Context>>()
-  private waiting = new Map<string, { resolve: (value: unknown) => void; reject: (err: Error) => void }>()
+  /** Intents raised to pages, waiting for their handler's result. */
+  private waiting = new Map<string, { resolve: (value: unknown) => void; reject: (err: Error) => void; target: Instance }>()
+  /** Their results, for the raiser's getResult. */
+  private results = new Map<string, { raiser: Instance; result: Promise<unknown> }>()
 
   constructor(private readonly host: AgentHost) {}
 
@@ -91,16 +95,30 @@ export class DesktopAgent {
     port.onMessage.addListener((raw) => void this.handle(instance, raw as OpRequest))
     port.onDisconnect.addListener(() => {
       this.instances.delete(instance)
+      // Intents its page was handling end now, not at their timeout.
+      for (const [id, wait] of this.waiting) {
+        if (wait.target !== instance) continue
+        this.waiting.delete(id)
+        wait.reject(new Error(Errors.IntentDeliveryFailed))
+      }
+      for (const [id, entry] of this.results) if (entry.raiser === instance) this.results.delete(id)
       this.wantTopics()
     })
   }
 
-  /** A context from the mesh (a `fdc3.channel.*` event). */
-  fromMesh(data: unknown, node: string): void {
+  /** A context from the mesh (a `fdc3.channel.*` event, on `topic`). */
+  fromMesh(data: unknown, node: string, topic: string): void {
+    if (typeof data !== 'object' || data === null) return
     const message = data as Partial<MeshContext>
-    if (typeof message?.channel !== 'string' || !isContext(message.context)) return
-    const source = { appId: `${node}/${message.source?.appId ?? 'unknown'}` }
-    this.deliver(message.channel, message.context, source, null, false)
+    if (typeof message.channel !== 'string' || !isContext(message.context)) return
+    // On the channel its topic is for: a context does not jump channels.
+    if (meshTopic(message.channel) !== topic) return
+    // Only channels someone here has: what the mesh sends is not kept for ever.
+    if (!this.known(message.channel)) return
+    const appId = typeof message.source?.appId === 'string' ? message.source.appId : 'unknown'
+    void this.deliver(message.channel, message.context, { appId: `${node}/${appId}` }, null, false).catch((err: unknown) =>
+      console.warn('imux: a context from the mesh:', (err as Error).message),
+    )
   }
 
   /** A context from a script's `imux.emit` (an emitter sending to a channel). */
@@ -117,6 +135,14 @@ export class DesktopAgent {
       }
     }
     return [...topics]
+  }
+
+  private known(channelId: string): boolean {
+    if (USER_CHANNELS.some((c) => c.id === channelId) || this.appChannels.has(channelId)) return true
+    for (const instance of this.instances) {
+      for (const listener of instance.contextListeners.values()) if (listener.channelId === channelId) return true
+    }
+    return false
   }
 
   private wantTopics(): void {
@@ -159,14 +185,18 @@ export class DesktopAgent {
         await this.deliver(channel, body.context, { appId: instance.appId, instanceId: instance.instanceId }, instance, true)
         return null
       }
-      case 'addContextListener':
-        instance.contextListeners.set(body.listenerId, {
-          contextType: body.contextType ?? null,
-          channelId: body.channelId ?? null,
-        })
+      case 'addContextListener': {
+        const listener = { contextType: body.contextType ?? null, channelId: body.channelId ?? null }
+        instance.contextListeners.set(body.listenerId, listener)
         this.wantTopics()
-        // Joining an app channel's listener gets nothing old; a user channel's gets its last.
+        // A listener on the user channel the app is in gets its current context
+        // at once (FDC3 2); an app channel's gets nothing old.
+        if (listener.channelId === null && instance.userChannel) {
+          const context = this.current(instance.userChannel, listener.contextType)
+          if (context) this.push(instance, { [TAG]: 'context', listenerId: body.listenerId, context })
+        }
         return null
+      }
       case 'removeListener':
         instance.contextListeners.delete(body.listenerId)
         instance.intentListeners.delete(body.listenerId)
@@ -208,10 +238,13 @@ export class DesktopAgent {
       case 'raiseIntent':
         return this.raise(instance, body.intent, body.context)
       case 'raiseIntentForContext': {
-        const intents = this.handlers(null, body.context.type)
-        const first = intents.keys().next()
-        if (first.done) throw new Error(Errors.NoAppsFound)
-        return this.raise(instance, first.value, body.context)
+        if (!isContext(body.context)) throw new Error(Errors.MalformedContext)
+        // Handlers here do not say which contexts they take, so with more
+        // than one intent to choose from, a resolver would have to ask: there is none.
+        const intents = [...this.handlers(null).keys()]
+        if (intents.length === 0) throw new Error(Errors.NoAppsFound)
+        if (intents.length > 1) throw new Error(Errors.ResolverUnavailable)
+        return this.raise(instance, intents[0]!, body.context)
       }
       case 'findIntent': {
         const apps = this.handlers(body.intent).get(body.intent) ?? []
@@ -219,7 +252,8 @@ export class DesktopAgent {
         return { intent: { name: body.intent, displayName: body.intent }, apps: apps.map(appOf) }
       }
       case 'findIntentsByContext': {
-        const found = [...this.handlers(null, body.context.type)].map(([name, apps]) => ({
+        if (!isContext(body.context)) throw new Error(Errors.MalformedContext)
+        const found = [...this.handlers(null)].map(([name, apps]) => ({
           intent: { name, displayName: name },
           apps: apps.map(appOf),
         }))
@@ -229,10 +263,21 @@ export class DesktopAgent {
       case 'intentResult': {
         const wait = this.waiting.get(body.invocationId)
         if (!wait) return null
+        // Only from the page it was raised to.
+        if (wait.target !== instance) return null
         this.waiting.delete(body.invocationId)
         if (body.ok) wait.resolve(body.value ?? null)
-        else wait.reject(new Error(body.error ?? Errors.IntentHandlerRejected))
+        else wait.reject(new Error(Errors.IntentHandlerRejected))
         return null
+      }
+      case 'getResult': {
+        const entry = this.results.get(body.invocationId)
+        if (!entry || entry.raiser !== instance) throw new Error(Errors.NoResultReturned)
+        try {
+          return await entry.result
+        } finally {
+          this.results.delete(body.invocationId)
+        }
       }
     }
   }
@@ -275,7 +320,7 @@ export class DesktopAgent {
   }
 
   /** Who handles which intents: pages listening, and action scripts. */
-  private handlers(intent: string | null, _contextType?: string): Map<string, IntentHandler[]> {
+  private handlers(intent: string | null): Map<string, IntentHandler[]> {
     const out = new Map<string, IntentHandler[]>()
     const add = (name: string, handler: IntentHandler): void => {
       if (intent !== null && name !== intent) return
@@ -296,7 +341,11 @@ export class DesktopAgent {
     return out
   }
 
-  /** Raises an intent: the first page that listens for it, else the first script that handles it. */
+  /**
+   * Raises an intent: the first page that listens for it, else the first
+   * script that handles it. It resolves once delivered; the result comes
+   * through getResult (a page's handler may take its time).
+   */
   private async raise(from: Instance, intent: string, context: Context): Promise<unknown> {
     if (!isContext(context)) throw new Error(Errors.MalformedContext)
     const source = { appId: from.appId, instanceId: from.instanceId }
@@ -306,23 +355,37 @@ export class DesktopAgent {
         if (name !== intent) continue
         const invocationId = crypto.randomUUID()
         const result = new Promise<unknown>((resolve, reject) => {
-          this.waiting.set(invocationId, { resolve, reject })
-          setTimeout(() => {
-            if (this.waiting.delete(invocationId)) reject(new Error(Errors.NoResultReturned))
-          }, 60_000)
+          this.waiting.set(invocationId, { resolve, reject, target: instance })
         })
+        result.catch(() => undefined)
+        this.results.set(invocationId, { raiser: from, result })
+        // Whatever happens, nothing is kept past ten minutes.
+        setTimeout(() => {
+          this.results.delete(invocationId)
+          const wait = this.waiting.get(invocationId)
+          if (wait) {
+            this.waiting.delete(invocationId)
+            wait.reject(new Error(Errors.NoResultReturned))
+          }
+        }, 10 * 60_000)
         this.push(instance, { [TAG]: 'intent', listenerId, invocationId, context, source })
-        return {
-          source: { appId: instance.appId, instanceId: instance.instanceId },
-          intent,
-          result: await result.catch((err: Error) => ({ error: err.message })),
-        }
+        return { source: { appId: instance.appId, instanceId: instance.instanceId }, intent, invocationId }
       }
     }
     const [script] = this.host.scriptsFor(intent)
     if (!script) throw new Error(Errors.NoAppsFound)
-    const value = await this.host.runScript(script.id, { intent, context, source })
-    return { source: { appId: `imux-script/${script.id}` }, intent, result: value }
+    let run: { ok: boolean; value?: unknown; error?: string }
+    try {
+      run = await this.host.runScript(script.id, { intent, context, source })
+    } catch (err) {
+      console.warn(`imux: ${intent} did not reach ${script.id}:`, (err as Error).message)
+      throw new Error(Errors.IntentDeliveryFailed, { cause: err })
+    }
+    return {
+      source: { appId: `imux-script/${script.id}` },
+      intent,
+      result: run.ok ? { value: run.value ?? null } : { error: Errors.IntentHandlerRejected },
+    }
   }
 }
 

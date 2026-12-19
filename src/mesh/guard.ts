@@ -34,6 +34,36 @@ export class Replays {
   }
 }
 
+/**
+ * A token bucket: `rate` a second, up to `burst` at once (guard.rs Bucket).
+ * imux gives a peer 20 calls a second, 40 at once, and five times that for
+ * reads (calls made as a viewer).
+ */
+export class Bucket {
+  private tokens: number
+  private atMs = 0
+
+  constructor(
+    private readonly rate: number,
+    private readonly burst: number,
+  ) {
+    this.tokens = burst
+  }
+
+  take(nowMs: number): boolean {
+    const since = Math.max(0, nowMs - this.atMs) / 1000
+    this.tokens = Math.min(this.burst, this.tokens + since * this.rate)
+    this.atMs = nowMs
+    if (this.tokens < 1) return false
+    this.tokens -= 1
+    return true
+  }
+}
+
+export const RATE = 20
+export const BURST = 40
+export const READS = 5
+
 /** A topic as imux-mesh takes one: words of [A-Za-z0-9_-] joined by dots. */
 export function isTopic(topic: string): boolean {
   return /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(topic)

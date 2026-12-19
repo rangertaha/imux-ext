@@ -1,5 +1,10 @@
 // The background: the script store, the runtime in pages, the FDC3 agent and
 // the mesh node, joined up.
+//
+// Every listener is added here at the top, before anything is awaited: the
+// browser wakes a sleeping background (Chrome's service worker, Firefox's
+// event page) for an event and gives it only to listeners there by then.
+// What they do waits for the parts to be ready.
 
 import browser from 'webextension-polyfill'
 import { Store } from '../scripts/store.js'
@@ -11,18 +16,31 @@ import { DesktopAgent } from '../fdc3/agent.js'
 import { isContext, type Context } from '../fdc3/protocol.js'
 import { load, onChanged, type Settings } from '../shared/settings.js'
 import { hasSiteAccess, userScripts } from '../shared/platform.js'
+import { hold, type HeldPort } from '../shared/port.js'
 import type { Answer, Ask, Tell } from '../shared/messages.js'
 import { matches } from '../scripts/model.js'
 
 const version = browser.runtime.getManifest().version
 const RELAY_ID = 'imux-fdc3-relay'
+const RECONNECT = 'imux-reconnect'
 
 const tell = (message: Tell): void => {
   // No page open to hear it is fine.
   browser.runtime.sendMessage(message).catch(() => undefined)
 }
 
-async function start(): Promise<void> {
+interface Parts {
+  host: ScriptHost
+  agent: DesktopAgent
+  mesh: MeshNode
+  answer(ask: Ask): Promise<unknown>
+  fdc3Hello(sender: browser.Runtime.MessageSender): Promise<boolean>
+  settingsChanged(next: Settings): void
+  publish(topic: string, data: unknown): void
+  syncRelay(): Promise<void>
+}
+
+async function start(): Promise<Parts> {
   let settings: Settings = await load()
   const store = await Store.open()
   const host = new ScriptHost(store)
@@ -48,11 +66,7 @@ async function start(): Promise<void> {
     version,
     scriptsFor: scriptsByIntent,
     scriptIntents: () => [...new Set(scriptsCache.flatMap((s) => (s.kind === 'action' && s.enabled ? s.intents : [])))],
-    runScript: async (id, params) => {
-      const result = await host.run(id, params)
-      if (!result.ok) throw new Error(result.error ?? 'failed')
-      return result.value
-    },
+    runScript: (id, params) => host.run(id, params),
     publish: (topic, data) => mesh.publish(topic, data),
     wantTopics: (topics) => {
       fdc3Topics = topics
@@ -74,7 +88,7 @@ async function start(): Promise<void> {
     if (audit.length > 500) audit.splice(0, audit.length - 500)
   })
   mesh.onEvent((event) => {
-    if (event.topic.startsWith('fdc3.channel.')) agent.fromMesh(event.data, event.from)
+    if (event.topic.startsWith('fdc3.channel.')) agent.fromMesh(event.data, event.from, event.topic)
     host.event(`mesh:${event.topic}`, { data: event.data, from: event.from })
   })
 
@@ -84,7 +98,7 @@ async function start(): Promise<void> {
   async function route(e: Emitted): Promise<void> {
     tell({ tell: 'emitted', id: e.id, data: e.data, atMs: e.atMs, ...(e.runId ? { runId: e.runId } : {}) })
     // A test run's emits are shown, not sent.
-    if (e.runId && e.id === 'test') return
+    if (e.test) return
     const problems: string[] = []
     if (e.dest.fdc3Channel) {
       const context: Context = isContext(e.data) ? e.data : { type: e.dest.contextType ?? 'imux.data', data: e.data }
@@ -97,26 +111,14 @@ async function start(): Promise<void> {
     for (const problem of problems) tell({ tell: 'log', id: e.id, line: { level: 'warn', text: `emit: ${problem}`, atMs: Date.now() } })
   }
 
-  // Ports from the runtime come through onUserScriptConnect (the host listens); FDC3 relays through onConnect.
-  browser.runtime.onConnect.addListener((port) => agent.connected(port as never))
-
-  // Asks from the extension's pages, and the FDC3 relay's hello.
-  browser.runtime.onMessage.addListener((raw: unknown, sender: browser.Runtime.MessageSender) => {
-    const message = raw as Ask | { fdc3: 'hello' }
-    if ('fdc3' in message) return fdc3Hello(sender)
-    if (sender.id !== browser.runtime.id || !sender.url?.startsWith(browser.runtime.getURL(''))) return undefined
-    return answer(message).then(
-      (value): Answer => ({ ok: true, value }),
-      (err: Error): Answer => ({ ok: false, error: err.message }),
-    )
-  })
-
   async function fdc3Hello(sender: browser.Runtime.MessageSender): Promise<boolean> {
     const url = sender.url ?? ''
     const tabId = sender.tab?.id
     if (tabId === undefined || !matches({ urls: settings.fdc3Sites }, url)) return false
+    // The very document that asked (Chrome says which), not whatever the frame shows by now.
+    const documentId = (sender as { documentId?: string }).documentId
     await browser.scripting.executeScript({
-      target: { tabId, frameIds: [sender.frameId ?? 0] },
+      target: documentId ? ({ tabId, documentIds: [documentId] } as never) : { tabId, frameIds: [sender.frameId ?? 0] },
       files: ['fdc3-page.js'],
       world: 'MAIN',
       injectImmediately: true,
@@ -160,28 +162,6 @@ async function start(): Promise<void> {
     }
   }
 
-  // Browser events: for scripts' triggers, and for the mesh.
-  const publish = (topic: string, data: unknown): void => {
-    void mesh.publish(topic, { browser: settings.name, ...(data as object) }).catch(() => undefined)
-  }
-  browser.tabs.onActivated.addListener(({ tabId, windowId }) => {
-    host.event('tabs.activated', { tabId, windowId })
-  })
-  browser.tabs.onCreated.addListener((tab) => {
-    host.event('tabs.created', { tabId: tab.id, url: tab.url })
-    publish('browser.tab.opened', { tab: tab.id, url: tab.url })
-  })
-  browser.tabs.onRemoved.addListener((tabId) => {
-    host.event('tabs.removed', { tabId })
-    publish('browser.tab.closed', { tab: tabId })
-  })
-  browser.tabs.onUpdated.addListener((tabId, change, tab) => {
-    if (change.status !== 'complete') return
-    host.event('tabs.loaded', { tabId, url: tab.url, title: tab.title })
-    publish('browser.tab.navigated', { tab: tabId, url: tab.url, title: tab.title })
-  })
-  browser.windows.onFocusChanged.addListener((windowId) => host.event('windows.focused', { windowId }))
-
   // The FDC3 relay is in pages only while some site is given FDC3 (and sites may be reached).
   async function syncRelay(): Promise<void> {
     const want = settings.fdc3Sites.length > 0 && (await hasSiteAccess())
@@ -195,29 +175,115 @@ async function start(): Promise<void> {
     }
   }
 
-  // Settings change: the mesh follows.
-  onChanged((next) => {
-    settings = next
-    void syncRelay().catch((err: Error) => console.error('imux: the FDC3 relay:', err.message))
-    void mesh.setNodes(settings.nodes).then(() => tell({ tell: 'mesh.changed' }))
-    mesh.setTopics(meshTopics())
-  })
-  browser.permissions.onAdded.addListener(() => void host.refresh().then(syncRelay))
-  browser.permissions.onRemoved.addListener(() => void host.refresh().then(syncRelay))
-
-  // A worker put to sleep loses its connections: an alarm brings them back.
-  browser.alarms.create('imux-reconnect', { periodInMinutes: 1 })
-  browser.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === 'imux-reconnect') void mesh.connect().then(() => tell({ tell: 'mesh.changed' }))
-  })
-
   await host.start()
   await syncRelay().catch((err: Error) => console.error('imux: the FDC3 relay:', err.message))
   fdc3Topics = agent.topics()
   mesh.setTopics(meshTopics())
   await mesh.setNodes(settings.nodes)
-  await mesh.start().catch((err: Error) => console.error('imux: the mesh did not start:', err))
-  tell({ tell: 'mesh.changed' })
+  // The mesh comes up on its own time: pages and scripts need not wait for it.
+  void mesh
+    .start()
+    .then(() => tell({ tell: 'mesh.changed' }))
+    .catch((err: Error) => console.error('imux: the mesh did not start:', err))
+
+  return {
+    host,
+    agent,
+    mesh,
+    answer,
+    fdc3Hello,
+    syncRelay,
+    publish: (topic, data) => void mesh.publish(topic, { browser: settings.name, ...(data as object) }).catch(() => undefined),
+    settingsChanged(next) {
+      settings = next
+      void syncRelay().catch((err: Error) => console.error('imux: the FDC3 relay:', err.message))
+      void mesh.setNodes(settings.nodes).then(() => tell({ tell: 'mesh.changed' }))
+      mesh.setTopics(meshTopics())
+    },
+  }
 }
 
-void start().catch((err: unknown) => console.error('imux: the background did not start', err))
+const ready = start()
+ready.catch((err: unknown) => console.error('imux: the background did not start', err))
+const when = (act: (parts: Parts) => unknown): void => {
+  ready.then(act).catch((err: unknown) => console.error('imux:', err))
+}
+
+const fromExtensionPage = (sender: browser.Runtime.MessageSender): boolean =>
+  sender.id === browser.runtime.id && sender.url?.startsWith(browser.runtime.getURL('')) === true
+
+// Asks from the extension's pages, and the FDC3 relay's hello.
+browser.runtime.onMessage.addListener((raw: unknown, sender: browser.Runtime.MessageSender) => {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const message = raw as Ask | { fdc3: 'hello' }
+  if ('fdc3' in message) return ready.then((p) => p.fdc3Hello(sender)).catch(() => false)
+  if (!fromExtensionPage(sender) || !('ask' in message)) return undefined
+  return ready
+    .then((p) => p.answer(message))
+    .then(
+      (value): Answer => ({ ok: true, value }),
+      (err: Error): Answer => ({ ok: false, error: err.message }),
+    )
+})
+
+// FDC3 relays connect through onConnect; the runtime in pages through
+// onUserScriptConnect (there once scripts may run: Firefox's comes with the
+// userScripts permission, which may be given later).
+browser.runtime.onConnect.addListener((port) => {
+  const held = hold(port as unknown as HeldPort)
+  when((p) => p.agent.connected(held))
+})
+let userScriptsHeard = false
+function listenToUserScripts(): void {
+  if (userScriptsHeard) return
+  type Event = { addListener(listener: (port: HeldPort) => void): void }
+  const g = globalThis as { browser?: { runtime?: { onUserScriptConnect?: Event } }; chrome?: { runtime?: { onUserScriptConnect?: Event } } }
+  const event = g.browser?.runtime?.onUserScriptConnect ?? g.chrome?.runtime?.onUserScriptConnect
+  if (!event) return
+  event.addListener((port) => {
+    const held = hold(port)
+    when((p) => p.host.connected(held))
+  })
+  userScriptsHeard = true
+}
+listenToUserScripts()
+
+// Browser events: for scripts' triggers, and for the mesh.
+browser.tabs.onActivated.addListener(({ tabId, windowId }) => when((p) => p.host.event('tabs.activated', { tabId, windowId })))
+browser.tabs.onCreated.addListener((tab) =>
+  when((p) => {
+    p.host.event('tabs.created', { tabId: tab.id, url: tab.url })
+    p.publish('browser.tab.opened', { tab: tab.id, url: tab.url })
+  }),
+)
+browser.tabs.onRemoved.addListener((tabId) =>
+  when((p) => {
+    p.host.event('tabs.removed', { tabId })
+    p.publish('browser.tab.closed', { tab: tabId })
+  }),
+)
+browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.status !== 'complete') return
+  when((p) => {
+    p.host.event('tabs.loaded', { tabId, url: tab.url, title: tab.title })
+    p.publish('browser.tab.navigated', { tab: tabId, url: tab.url, title: tab.title })
+  })
+})
+browser.windows.onFocusChanged.addListener((windowId) => when((p) => p.host.event('windows.focused', { windowId })))
+
+// Settings change: the mesh follows.
+onChanged((next) => when((p) => p.settingsChanged(next)))
+const permissionsChanged = (): void => {
+  listenToUserScripts()
+  when((p) => p.host.refresh().then(() => p.syncRelay()))
+}
+browser.permissions.onAdded.addListener(permissionsChanged)
+browser.permissions.onRemoved.addListener(permissionsChanged)
+
+// A background put to sleep loses its connections: an alarm wakes it, and they come back.
+void browser.alarms.get(RECONNECT).then((alarm) => {
+  if (!alarm) void browser.alarms.create(RECONNECT, { periodInMinutes: 1 })
+})
+browser.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === RECONNECT) when((p) => p.mesh.connect().then(() => tell({ tell: 'mesh.changed' })))
+})

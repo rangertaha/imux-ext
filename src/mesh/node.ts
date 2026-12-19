@@ -25,13 +25,19 @@ import {
   readFramed,
   type Response,
 } from './wire.js'
-import { Replays, atLeast, callRole, fresh, isTopic, type Role } from './guard.js'
+import { BURST, Bucket, RATE, READS, Replays, atLeast, callRole, fresh, isTopic, type Role } from './guard.js'
 import type { NodeEntry } from '../shared/settings.js'
 
 /** How long a call waits for its answer, as imux-mesh's do. */
 export const CALL_WAIT_MS = 30_000
-/** The largest event sent: imux-mesh's gossip takes no more. */
+/** The largest gossip message imux-mesh takes (its max_transmit_size). */
 export const MOST_EVENT = 64 * 1024
+/**
+ * The largest event payload sent: the message around it (author, sequence
+ * number, topic, signature) has to fit in MOST_EVENT too, or imux's nodes
+ * drop it unseen.
+ */
+export const MOST_PAYLOAD = MOST_EVENT - 1024
 
 /** Who made a call, as this browser knows them. */
 export interface Caller {
@@ -78,6 +84,8 @@ export class MeshNode {
   private nodes: NodeEntry[] = []
   private errors = new Map<string, string>()
   private replays = new Replays()
+  /** Each node's allowance of calls, and of reads (calls as a viewer), as imux gives them. */
+  private allowances = new Map<string, { calls: Bucket; reads: Bucket }>()
   private topics = new Set<string>()
   private eventListeners = new Set<(event: MeshEvent) => void>()
   private auditListeners = new Set<(entry: Audit) => void>()
@@ -200,6 +208,8 @@ export class MeshNode {
     if (!node) throw new Error('the mesh is not started')
     const entry = this.nodes.find((n) => n.name === name)
     if (!entry) throw new Error(`no node named ${name}`)
+    // One deadline for the whole call, dialing included.
+    const deadline = Date.now() + CALL_WAIT_MS
     const stream = await node.dialProtocol(multiaddr(entry.addr), CALL_PROTOCOL, {
       signal: AbortSignal.timeout(CALL_WAIT_MS),
     })
@@ -210,7 +220,7 @@ export class MeshNode {
       stream.send(frame(request))
       await stream.close()
       const response = decodeResponse(
-        await withTimeout(readFramed(stream, MOST_RESPONSE), CALL_WAIT_MS, `${method} on ${name}`),
+        await withTimeout(readFramed(stream, MOST_RESPONSE), Math.max(0, deadline - Date.now()), `${method} on ${name}`),
       )
       if (!response.ok) throw new Error(response.result)
       return response.result === '' ? null : JSON.parse(response.result)
@@ -235,7 +245,7 @@ export class MeshNode {
     const pubsub = this.libp2p?.services.pubsub
     if (!pubsub) throw new Error('the mesh is not started')
     const bytes = new TextEncoder().encode(JSON.stringify({ topic, data, at_ms: Date.now() }))
-    if (bytes.length > MOST_EVENT) throw new Error(`the event is ${bytes.length} bytes: more than 64 KiB`)
+    if (bytes.length > MOST_PAYLOAD) throw new Error(`the event is ${bytes.length} bytes: more than ${MOST_PAYLOAD}`)
     await pubsub.publish(wireTopic(topic), bytes)
   }
 
@@ -276,7 +286,10 @@ export class MeshNode {
     let response: Response
     try {
       if (!entry) throw new Error('this node is not allowed here')
-      const request = decodeRequest(await withTimeout(readFramed(stream, MOST_REQUEST), CALL_WAIT_MS, 'the request'))
+      const request = decodeRequest(
+        // A request that never comes: the stream is reset, not left half open.
+        await withTimeout(readFramed(stream, MOST_REQUEST), CALL_WAIT_MS, 'the request', (err) => stream.abort(err)),
+      )
       method = request.method
       const now = Date.now()
       const stale = fresh(request.atMs, now)
@@ -284,6 +297,7 @@ export class MeshNode {
       if (request.id.length !== 16) throw new Error('its id is not 16 bytes')
       if (!this.replays.first(request.id, now)) throw new Error('it is a replay')
       const role = callRole(entry.role, request.role)
+      if (!this.allowance(entry, role, now)) throw new Error(`rate limited: too many ${role === 'viewer' ? 'reads' : 'requests'}`)
       // A node with a CA shows its chain first; the browser takes none, and the node goes on.
       if (request.method === 'mesh.cert') throw new Error('no certificates: this browser is allowed by peer id')
       const found = this.methods.get(request.method)
@@ -297,6 +311,7 @@ export class MeshNode {
       response = { ok: false, result: (err as Error).message }
       this.audit(entry?.name ?? connection.remotePeer.toString(), method, `refused: ${response.result}`)
     }
+    if (stream.status !== 'open') return
     try {
       let bytes = encodeResponse(response)
       if (bytes.length > MOST_RESPONSE) bytes = encodeResponse({ ok: false, result: 'the answer is over 32 MiB' })
@@ -310,13 +325,16 @@ export class MeshNode {
   /** An event from the mesh: taken only as imux's nodes take them. */
   private heard(from: PeerId, wire: string, data: Uint8Array): void {
     const entry = this.entryOf(from)
-    if (!entry) return
+    // An event makes things happen here (scripts' triggers, FDC3 channels),
+    // so it is taken as a call that changes something would be: not from a viewer.
+    if (!entry || !atLeast(entry.role, 'operator')) return
     let payload: { topic?: unknown; data?: unknown; at_ms?: unknown }
     try {
       payload = JSON.parse(new TextDecoder().decode(data)) as typeof payload
     } catch {
       return
     }
+    if (typeof payload !== 'object' || payload === null) return
     const topic = typeof payload.topic === 'string' ? payload.topic : ''
     if (wireTopic(topic) !== wire || !isTopic(topic)) return
     const atMs = typeof payload.at_ms === 'number' ? payload.at_ms : 0
@@ -325,16 +343,29 @@ export class MeshNode {
     for (const listener of this.eventListeners) listener(event)
   }
 
+  private allowance(entry: NodeEntry, role: Role, nowMs: number): boolean {
+    let buckets = this.allowances.get(entry.name)
+    if (!buckets) {
+      buckets = { calls: new Bucket(RATE, BURST), reads: new Bucket(RATE * READS, BURST * READS) }
+      this.allowances.set(entry.name, buckets)
+    }
+    return (role === 'viewer' ? buckets.reads : buckets.calls).take(nowMs)
+  }
+
   private audit(peer: string, method: string, status: string): void {
     const entry: Audit = { atMs: Date.now(), peer, method, status }
     for (const listener of this.auditListeners) listener(entry)
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+async function withTimeout<T>(promise: Promise<T>, ms: number, what: string, onTimeout?: (err: Error) => void): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what}: no answer in ${ms / 1000} s`)), ms)
+    timer = setTimeout(() => {
+      const err = new Error(`${what}: no answer in ${Math.round(ms / 1000)} s`)
+      onTimeout?.(err)
+      reject(err)
+    }, ms)
   })
   try {
     return await Promise.race([promise, timeout])

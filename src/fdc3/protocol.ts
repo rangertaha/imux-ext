@@ -34,6 +34,8 @@ export type Op =
   | { op: 'findIntent'; intent: string; context?: Context; resultType?: string }
   | { op: 'findIntentsByContext'; context: Context; resultType?: string }
   | { op: 'intentResult'; invocationId: string; ok: boolean; value?: unknown; error?: string }
+  /** A raised intent's result, once its handler has one (IntentResolution.getResult). */
+  | { op: 'getResult'; invocationId: string }
 
 /** Page → relay → background. */
 export interface OpRequest {
@@ -49,6 +51,8 @@ export type Push =
   | { [TAG]: 'context'; listenerId: string; context: Context; source?: { appId: string; instanceId?: string } }
   | { [TAG]: 'intent'; listenerId: string; invocationId: string; context: Context; source?: { appId: string; instanceId?: string } }
   | { [TAG]: 'channel'; channel: ChannelInfo | null }
+  /** The relay connected again (the background slept): what was asked is lost, and listeners are added anew. */
+  | { [TAG]: 'reset' }
 
 /** The FDC3 standard's errors, as strings (2.x). */
 export const Errors = {

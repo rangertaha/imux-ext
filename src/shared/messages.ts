@@ -27,9 +27,11 @@ export type ToPage =
 
 /** Page runtime → background. */
 export type FromPage =
-  | { t: 'hello'; href: string; top: boolean }
+  | { t: 'hello'; href: string }
+  /** The events its scripts listen for with `imux.on`. */
+  | { t: 'listen'; names: string[] }
   | { t: 'result'; runId: string; ok: boolean; value?: unknown; error?: string; logs: LogLine[] }
-  | { t: 'emit'; id: string; data: unknown; dest?: Destination; runId?: string }
+  | { t: 'emit'; id: string; data: unknown; dest?: Destination; runId?: string; test?: boolean }
   | { t: 'log'; id: string; line: LogLine; runId?: string }
 
 export const RUNTIME_PORT = 'imux-runtime'

@@ -57,6 +57,13 @@ export type ScriptInput = Partial<Omit<Script, 'version' | 'updatedAt' | 'update
 
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
+/** The least and most an interval trigger waits: browsers take a timer's delay as 32 bits. */
+export const LEAST_INTERVAL = 250
+export const MOST_INTERVAL = 2 ** 31 - 1
+
+const isString = (v: unknown): v is string => typeof v === 'string'
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(isString)
+
 /** An id made from a name: `Fill login form` → `fill-login-form`. */
 export function slug(name: string): string {
   const s = name
@@ -67,27 +74,66 @@ export function slug(name: string): string {
   return s === '' ? 'script' : s
 }
 
+/** What is wrong with a trigger, if anything (it may have come from anywhere). */
+export function triggerProblem(t: unknown): string | null {
+  if (typeof t !== 'object' || t === null) return 'a trigger is an object'
+  const { on, ms, selector, name } = t as Record<string, unknown>
+  switch (on) {
+    case 'load':
+    case 'url':
+      return null
+    case 'interval':
+      return typeof ms === 'number' && Number.isInteger(ms) && ms >= LEAST_INTERVAL && ms <= MOST_INTERVAL
+        ? null
+        : `an interval is a whole number of ms, ${LEAST_INTERVAL} to ${MOST_INTERVAL}`
+    case 'mutation':
+      return isString(selector) && selector.trim() !== '' ? null : 'a mutation trigger needs a selector'
+    case 'event':
+      return isString(name) && name.trim() !== '' ? null : 'an event trigger needs a name'
+    default:
+      return `no trigger ${JSON.stringify(on)} (load, url, interval, mutation, event)`
+  }
+}
+
 /** What is wrong with a script, if anything. */
 export function problems(script: Script): string[] {
   const out: string[] = []
-  if (!ID.test(script.id)) out.push(`id ${JSON.stringify(script.id)}: lowercase letters, digits, - and _`)
-  if (script.name.trim() === '') out.push('it has no name')
-  if (script.kind !== 'action' && script.kind !== 'emitter') out.push(`kind ${String(script.kind)}`)
-  if (script.urls.length === 0) out.push('it has no URL pattern')
-  for (const url of script.urls) {
-    try {
-      new RegExp(url)
-    } catch (err) {
-      out.push(`URL pattern ${JSON.stringify(url)}: ${(err as Error).message}`)
+  const s = script as unknown as Record<string, unknown>
+  if (!isString(s['id']) || !ID.test(s['id'])) out.push(`id ${JSON.stringify(s['id'])}: lowercase letters, digits, - and _`)
+  if (!isString(s['name']) || s['name'].trim() === '') out.push('it has no name')
+  if (!isString(s['description'])) out.push('its description is text')
+  if (s['kind'] !== 'action' && s['kind'] !== 'emitter') out.push(`kind ${JSON.stringify(s['kind'])}: action or emitter`)
+  if (!strings(s['urls'])) out.push('its URL patterns are a list of text')
+  else if (s['urls'].length === 0) out.push('it has no URL pattern')
+  else {
+    for (const url of s['urls']) {
+      try {
+        new RegExp(url)
+      } catch (err) {
+        out.push(`URL pattern ${JSON.stringify(url)}: ${(err as Error).message}`)
+      }
     }
   }
-  for (const t of script.triggers) {
-    if (t.on === 'interval' && !(t.ms >= 250)) out.push('an interval is at least 250 ms')
-    if (t.on === 'mutation' && t.selector.trim() === '') out.push('a mutation trigger needs a selector')
-    if (t.on === 'event' && t.name.trim() === '') out.push('an event trigger needs a name')
+  if (!Array.isArray(s['triggers'])) out.push('its triggers are a list')
+  else {
+    for (const t of s['triggers']) {
+      const wrong = triggerProblem(t)
+      if (wrong) out.push(wrong)
+    }
+    if (s['kind'] === 'emitter' && s['triggers'].length === 0) out.push('an emitter needs a trigger')
   }
-  if (script.kind === 'emitter' && script.triggers.length === 0) out.push('an emitter needs a trigger')
-  if (script.code.length > 512 * 1024) out.push('its code is over 512 KiB')
+  if (!strings(s['intents'])) out.push('its intents are a list of text')
+  const emitTo = s['emitTo']
+  if (typeof emitTo !== 'object' || emitTo === null || Array.isArray(emitTo)) out.push('emitTo is an object')
+  else {
+    for (const key of ['fdc3Channel', 'contextType', 'topic', 'stream']) {
+      const v = (emitTo as Record<string, unknown>)[key]
+      if (v !== undefined && !isString(v)) out.push(`emitTo.${key} is text`)
+    }
+  }
+  if (!isString(s['code'])) out.push('its code is text')
+  else if (s['code'].length > 512 * 1024) out.push('its code is over 512 KiB')
+  if (typeof s['enabled'] !== 'boolean') out.push('enabled is true or false')
   return out
 }
 
@@ -108,14 +154,23 @@ export function normalize(input: ScriptInput, previous?: Script): Script {
     updatedAt: 0,
     updatedBy: 'local',
   }
+  // Only a script's own fields are taken: what else came is dropped, and
+  // its version and who changed it are the store's to say.
+  const pick = <K extends keyof ScriptInput>(key: K): Script[K] =>
+    (input[key] === undefined ? base[key] : input[key]) as Script[K]
+  const list = <T>(v: T[] | unknown): T[] => (Array.isArray(v) ? [...(v as T[])] : (v as T[]))
   return {
     ...base,
-    ...input,
     id: input.id ?? base.id,
-    urls: [...(input.urls ?? base.urls)],
-    triggers: [...(input.triggers ?? base.triggers)],
-    intents: [...(input.intents ?? base.intents)],
-    emitTo: { ...(input.emitTo ?? base.emitTo) },
+    name: input.name,
+    description: pick('description'),
+    kind: pick('kind'),
+    urls: list<string>(pick('urls')),
+    triggers: list<Trigger>(pick('triggers')),
+    intents: list<string>(pick('intents')),
+    emitTo: typeof input.emitTo === 'object' && input.emitTo !== null ? { ...input.emitTo } : pick('emitTo'),
+    code: pick('code'),
+    enabled: pick('enabled'),
   }
 }
 

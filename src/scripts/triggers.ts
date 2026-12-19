@@ -1,7 +1,7 @@
 // Triggers as the editor writes them, one a line:
 //   load | url | interval 5000 | mutation .price | event tabs.activated
 
-import type { Trigger } from './model.js'
+import { LEAST_INTERVAL, MOST_INTERVAL, type Trigger } from './model.js'
 
 export function formatTriggers(triggers: Trigger[]): string {
   return triggers
@@ -36,7 +36,9 @@ export function parseTriggers(text: string): { triggers: Trigger[]; errors: stri
         break
       case 'interval': {
         const ms = Number(arg)
-        if (!Number.isInteger(ms) || ms < 250) errors.push(`line ${i + 1}: interval MS, at least 250`)
+        if (!Number.isInteger(ms) || ms < LEAST_INTERVAL || ms > MOST_INTERVAL) {
+          errors.push(`line ${i + 1}: interval MS, ${LEAST_INTERVAL} to ${MOST_INTERVAL}`)
+        }
         else triggers.push({ on: 'interval', ms })
         break
       }

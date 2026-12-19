@@ -31,16 +31,24 @@ const utf8 = new TextEncoder()
 const fromUtf8 = new TextDecoder('utf-8', { fatal: true })
 
 class Writer {
-  private bytes: number[] = []
+  private parts: Uint8Array[] = []
+  private size = 0
+
+  private put(bytes: Uint8Array): void {
+    this.parts.push(bytes)
+    this.size += bytes.length
+  }
 
   varint(value: number | bigint): void {
     let v = BigInt(value)
     if (v < 0n) throw new RangeError('negative varint')
+    const out: number[] = []
     while (v > 0x7fn) {
-      this.bytes.push(Number((v & 0x7fn) | 0x80n))
+      out.push(Number((v & 0x7fn) | 0x80n))
       v >>= 7n
     }
-    this.bytes.push(Number(v))
+    out.push(Number(v))
+    this.put(Uint8Array.from(out))
   }
 
   tag(field: number, wire: number): void {
@@ -51,7 +59,7 @@ class Writer {
     if (data.length === 0) return
     this.tag(field, 2)
     this.varint(data.length)
-    for (const b of data) this.bytes.push(b)
+    this.put(data)
   }
 
   string(field: number, value: string): void {
@@ -71,7 +79,13 @@ class Writer {
   }
 
   finish(): Uint8Array {
-    return Uint8Array.from(this.bytes)
+    const out = new Uint8Array(this.size)
+    let at = 0
+    for (const part of this.parts) {
+      out.set(part, at)
+      at += part.length
+    }
+    return out
   }
 }
 
@@ -183,19 +197,31 @@ export async function readFramed(
   chunks: AsyncIterable<Uint8Array | { subarray(): Uint8Array }>,
   most: number,
 ): Promise<Uint8Array> {
-  let buffer = new Uint8Array(0)
+  // Chunks are kept as they come and joined once: copying the whole on
+  // each would be quadratic in a large answer.
+  const parts: Uint8Array[] = []
+  let have = 0
   let want = -1
+  const join = (length: number): Uint8Array => {
+    const out = new Uint8Array(length)
+    let at = 0
+    for (const part of parts) {
+      if (at >= length) break
+      const take = Math.min(part.length, length - at)
+      out.set(part.subarray(0, take), at)
+      at += take
+    }
+    return out
+  }
   for await (const chunk of chunks) {
     const bytes = chunk instanceof Uint8Array ? chunk : chunk.subarray()
-    const next = new Uint8Array(buffer.length + bytes.length)
-    next.set(buffer)
-    next.set(bytes, buffer.length)
-    buffer = next
-    if (want < 0 && buffer.length >= 4) {
-      want = new DataView(buffer.buffer, buffer.byteOffset, 4).getUint32(0, false)
+    parts.push(bytes)
+    have += bytes.length
+    if (want < 0 && have >= 4) {
+      want = new DataView(join(4).buffer).getUint32(0, false)
       if (want > most) throw new Error(`${want} bytes: more than ${most}`)
     }
-    if (want >= 0 && buffer.length >= 4 + want) return buffer.slice(4, 4 + want)
+    if (want >= 0 && have >= 4 + want) return join(4 + want).slice(4)
   }
   throw new Error('the stream ended before its message')
 }

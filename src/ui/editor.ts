@@ -21,6 +21,8 @@ interface Tab {
 let scripts: Script[] = []
 let current: Script | null = null
 let dirty = false
+/** Edits made so far: one made while a save or reload is under way is not overwritten. */
+let edits = 0
 let runId: string | null = null
 
 /** Syntax errors as the page's runtime would meet them: the code is an async function's body. */
@@ -52,6 +54,7 @@ const editor = new EditorView({
 })
 
 function markDirty(): void {
+  edits += 1
   dirty = true
   $('#save').classList.add('primary')
   $('#state').textContent = 'unsaved'
@@ -184,9 +187,16 @@ async function save(): Promise<void> {
     $('#problems').textContent = errors.join('\n')
     return
   }
+  const before = edits
   try {
     const saved = await ask<Script>({ ask: 'scripts.put', script, expected: current?.version ?? 0 })
-    show(saved)
+    if (edits === before) show(saved)
+    else {
+      // Typed on while it saved: that stays, unsaved, on top of the new version.
+      current = saved
+      field<HTMLInputElement>('sid').disabled = true
+      $('#state').textContent = `v${saved.version} saved; changed since`
+    }
     await refresh(saved.id)
   } catch (err) {
     $('#problems').textContent = (err as Error).message
@@ -306,15 +316,16 @@ onTell((message) => {
           current = { ...current, version: 0 }
         } else if (fresh.version !== current.version) {
           if (!dirty) {
+            const before = edits
             const full = await ask<Script>({ ask: 'scripts.get', id: fresh.id })
-            show(full)
-          } else {
-            $('#banner').hidden = false
-            $('#banner').replaceChildren(
-              `${fresh.name} was changed by ${fresh.updatedBy} (v${fresh.version}). `,
-              h('button', { onclick: () => void ask<Script>({ ask: 'scripts.get', id: fresh.id }).then(show) }, 'Load theirs'),
-            )
+            if (edits === before) return show(full)
           }
+          // Changes here unsaved: theirs are offered, not put over them.
+          $('#banner').hidden = false
+          $('#banner').replaceChildren(
+            `${fresh.name} was changed by ${fresh.updatedBy} (v${fresh.version}). `,
+            h('button', { onclick: () => void ask<Script>({ ask: 'scripts.get', id: fresh.id }).then(show) }, 'Load theirs'),
+          )
         }
       })
       break

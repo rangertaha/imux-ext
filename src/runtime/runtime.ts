@@ -47,6 +47,7 @@ const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor a
 ) => Compiled
 
 const marker = '__imuxRuntime'
+const MOST_INTERVAL = 2 ** 31 - 1
 
 function main(): void {
   const scope = globalThis as unknown as Record<string, unknown>
@@ -54,15 +55,33 @@ function main(): void {
   scope[marker] = true
 
   const runtime = (typeof browser !== 'undefined' ? browser : chrome)?.runtime
-  if (!runtime) return
-  const port = runtime.connect({ name: RUNTIME_PORT })
-  const send = (message: FromPage): void => port.postMessage(message)
+  if (!runtime) {
+    scope[marker] = false
+    return
+  }
+  let port: Port | null = null
+  let retries = 0
   const loaded = new Map<string, Loaded>()
-  const eventListeners = new Map<string, Set<(data: unknown) => void>>()
+  /** `imux.on` listeners, each its script's: they go when it does. */
+  const listeners = new Set<{ id: string; name: string; fn: (data: unknown) => void }>()
+  /** The scripts whose `load` triggers fired in this document, by id and version. */
+  const fired = new Set<string>()
+  /** The URL it moved to without loading, until the scripts for it come. */
+  let movedTo: string | null = null
 
-  const hello = (): void => send({ t: 'hello', href: location.href, top: window === window.top })
+  const send = (message: FromPage): void => {
+    try {
+      port?.postMessage(message)
+    } catch {
+      // The background is gone for now; the port's disconnect brings it back.
+    }
+  }
+  const hello = (): void => send({ t: 'hello', href: location.href })
+  const announce = (): void => send({ t: 'listen', names: [...new Set([...listeners].map((l) => l.name))] })
+  const logError = (id: string, err: unknown): void =>
+    send({ t: 'log', id, line: { level: 'error', text: describe(err), atMs: Date.now() } })
 
-  function helpers(id: string, params: unknown, logs: LogLine[] | null, runId?: string, event: Helpers['event'] = null): Helpers {
+  function helpers(id: string, params: unknown, logs: LogLine[] | null, runId?: string, event: Helpers['event'] = null, test = false): Helpers {
     const line = (level: LogLine['level'], args: unknown[]): void => {
       const text = args.map((a) => (typeof a === 'string' ? a : safeJson(a))).join(' ')
       const entry: LogLine = { level, text, atMs: Date.now() }
@@ -111,14 +130,15 @@ function main(): void {
       },
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       emit(data, dest) {
-        send({ t: 'emit', id, data: plain(data), ...(dest ? { dest } : {}), ...(runId ? { runId } : {}) })
+        send({ t: 'emit', id, data: plain(data), ...(dest ? { dest } : {}), ...(runId ? { runId } : {}), ...(test ? { test } : {}) })
       },
       log: (...args) => line('log', args),
       warn: (...args) => line('warn', args),
-      on(name, listener) {
-        let set = eventListeners.get(name)
-        if (!set) eventListeners.set(name, (set = new Set()))
-        set.add(listener)
+      on(name, fn) {
+        // A tester's run is unsaved code: what it listens for would outlive it.
+        if (test) throw new Error('imux.on is for saved scripts')
+        listeners.add({ id, name, fn })
+        announce()
       },
     }
   }
@@ -131,7 +151,7 @@ function main(): void {
     try {
       await item.run(helpers(item.script.id, {}, null, undefined, event))
     } catch (err) {
-      send({ t: 'log', id: item.script.id, line: { level: 'error', text: describe(err), atMs: Date.now() } })
+      logError(item.script.id, err)
     }
   }
 
@@ -141,16 +161,28 @@ function main(): void {
 
   function armOne(item: Loaded, trigger: Trigger): (() => void)[] {
     switch (trigger.on) {
-      case 'load':
+      case 'load': {
+        // Once a document: not again when the background comes back.
+        const key = `${item.script.id}@${item.script.version}`
+        if (fired.has(key)) return []
+        fired.add(key)
         void fire(item, { name: 'load', data: { href: location.href } })
         return []
+      }
       case 'url':
-        return [] // fired by the watcher below
+        return [] // fired once the scripts for the new URL come
       case 'interval': {
-        const timer = setInterval(() => void fire(item, { name: 'interval', data: null }), Math.max(250, trigger.ms))
+        const ms = Math.min(MOST_INTERVAL, Math.max(250, trigger.ms))
+        const timer = setInterval(() => void fire(item, { name: 'interval', data: null }), ms)
         return [() => clearInterval(timer)]
       }
       case 'mutation': {
+        try {
+          document.querySelector(trigger.selector)
+        } catch (err) {
+          logError(item.script.id, err)
+          return []
+        }
         let pending = false
         const observer = new MutationObserver(() => {
           if (pending || !document.querySelector(trigger.selector)) return
@@ -169,13 +201,24 @@ function main(): void {
     }
   }
 
+  function unload(id: string): void {
+    const item = loaded.get(id)
+    if (item) for (const stop of item.stop) stop()
+    loaded.delete(id)
+    let dropped = false
+    for (const l of listeners) {
+      if (l.id === id) {
+        listeners.delete(l)
+        dropped = true
+      }
+    }
+    if (dropped) announce()
+  }
+
   function load(scripts: PageScript[]): void {
     for (const [id, item] of loaded) {
       const next = scripts.find((s) => s.id === id)
-      if (!next || next.version !== item.script.version) {
-        for (const stop of item.stop) stop()
-        loaded.delete(id)
-      }
+      if (!next || next.version !== item.script.version) unload(id)
     }
     for (const script of scripts) {
       if (loaded.has(script.id)) continue
@@ -183,31 +226,43 @@ function main(): void {
       try {
         run = compile(script.code)
       } catch (err) {
-        send({ t: 'log', id: script.id, line: { level: 'error', text: describe(err), atMs: Date.now() } })
+        logError(script.id, err)
         continue
       }
       const item: Loaded = { script, run, stop: [] }
       loaded.set(script.id, item)
       if (script.kind === 'emitter') arm(item)
     }
+    // Moved to a new URL: its `url` triggers fire for the scripts it has now.
+    if (movedTo !== null) {
+      const href = movedTo
+      movedTo = null
+      for (const item of loaded.values()) {
+        if (item.script.kind === 'emitter' && item.script.triggers.some((t) => t.on === 'url')) {
+          void fire(item, { name: 'url', data: { href } })
+        }
+      }
+    }
   }
 
   async function run(message: Extract<ToPage, { t: 'run' }>): Promise<void> {
     const logs: LogLine[] = []
+    const test = message.code !== undefined
     try {
       const compiled = message.code !== undefined ? compile(message.code) : loaded.get(message.id)?.run
       if (!compiled) throw new Error(`${message.id} is not loaded in this page`)
-      const value = await compiled(helpers(message.id, message.params ?? {}, logs, message.runId))
+      const value = await compiled(helpers(message.id, message.params ?? {}, logs, message.runId, null, test))
       send({ t: 'result', runId: message.runId, ok: true, value: plain(value), logs })
     } catch (err) {
       send({ t: 'result', runId: message.runId, ok: false, error: describe(err), logs })
     }
   }
 
-  port.onMessage.addListener((raw) => {
+  function heard(raw: unknown): void {
     const message = raw as ToPage
     switch (message.t) {
       case 'scripts':
+        retries = 0
         load(message.scripts)
         break
       case 'run':
@@ -220,39 +275,67 @@ function main(): void {
             void fire(item, { name: message.name, data: message.data })
           }
         }
-        for (const listener of eventListeners.get(message.name) ?? []) {
+        for (const l of listeners) {
+          if (l.name !== message.name) continue
           try {
-            listener(message.data)
+            l.fn(message.data)
           } catch (err) {
-            console.error('imux:', err)
+            logError(l.id, err)
           }
         }
         break
       }
     }
-  })
-  port.onDisconnect.addListener(() => {
-    for (const item of loaded.values()) for (const stop of item.stop) stop()
-    loaded.clear()
-    scope[marker] = false
-  })
+  }
+
+  // The background may sleep (a service worker, an event page) and drop the
+  // port: the runtime connects again, which wakes it, and gets its scripts
+  // anew. If the extension itself is gone, connecting throws and it stops.
+  function connect(): void {
+    let next: Port
+    try {
+      next = runtime!.connect({ name: RUNTIME_PORT })
+    } catch {
+      stop()
+      return
+    }
+    port = next
+    next.onMessage.addListener(heard)
+    next.onDisconnect.addListener(() => {
+      if (port !== next) return
+      port = null
+      for (const id of [...loaded.keys()]) unload(id)
+      retries = Math.min(retries + 1, 6)
+      setTimeout(connect, 250 * 2 ** retries)
+    })
+    hello()
+    if (listeners.size > 0) announce()
+  }
 
   // A page that changes its URL without loading (history.pushState): its
-  // scripts are asked for again, and `url` triggers fire.
+  // scripts are asked for again, and `url` triggers fire when they come.
   let href = location.href
   const watch = (): void => {
     if (location.href === href) return
     href = location.href
+    movedTo = href
     hello()
-    for (const item of loaded.values()) {
-      if (item.script.triggers.some((t) => t.on === 'url')) void fire(item, { name: 'url', data: { href } })
-    }
   }
+  const watcher = setInterval(watch, 500)
   window.addEventListener('popstate', watch)
   window.addEventListener('hashchange', watch)
-  setInterval(watch, 500)
 
-  hello()
+  function stop(): void {
+    clearInterval(watcher)
+    window.removeEventListener('popstate', watch)
+    window.removeEventListener('hashchange', watch)
+    for (const id of [...loaded.keys()]) unload(id)
+    listeners.clear()
+    port = null
+    scope[marker] = false
+  }
+
+  connect()
 }
 
 function waitFor(selector: string, timeout: number, visible: boolean): Promise<Element> {
