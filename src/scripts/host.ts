@@ -118,7 +118,7 @@ export class ScriptHost {
     return this.send(page, { id, params, code, kind })
   }
 
-  /** Tells pages of a browser, mesh or FDC3 event, for scripts' `event` triggers. */
+  /** Tells pages of a browser, session or FDC3 event, for scripts' `event` triggers. */
   event(name: string, data: unknown): void {
     for (const page of this.pages) {
       const wants = [...page.scripts].some((id) =>

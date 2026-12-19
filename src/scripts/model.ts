@@ -9,7 +9,7 @@ export type Trigger =
   | { on: 'url' }
   | { on: 'mutation'; selector: string }
   | { on: 'interval'; ms: number }
-  /** A browser event (`tabs.activated`), a mesh topic (`mesh:build.done`) or an FDC3 context type (`fdc3:fdc3.instrument`). */
+  /** A browser event (`tabs.activated`), a session topic (`imux:build.done`) or an FDC3 context type (`fdc3:fdc3.instrument`). */
   | { on: 'event'; name: string }
 
 /** Where an emitter's data goes. */
@@ -18,7 +18,7 @@ export interface Destination {
   fdc3Channel?: string
   /** The FDC3 context type the data is sent as, when it has no `type`. */
   contextType?: string
-  /** A mesh topic, published as `topic` (under the browser's `publish` list on each node). */
+  /** A session topic, published as `topic` (in the session; imux's mesh `share` carries it further). */
   topic?: string
   /** A named stream: kept for imux to read with `browser.stream.read`. */
   stream?: string
@@ -39,7 +39,7 @@ export interface Script {
   enabled: boolean
   version: number
   updatedAt: number
-  /** Who changed it last: `local`, or the mesh node's name. */
+  /** Who changed it last: `local`, or the caller through imux (its role). */
   updatedBy: string
 }
 

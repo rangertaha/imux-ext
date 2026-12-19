@@ -26,7 +26,7 @@ describe('scripts', () => {
   })
 
   it('reads and writes triggers', () => {
-    const text = 'load\ninterval 1000\nmutation .price\nevent mesh:build.done'
+    const text = 'load\ninterval 1000\nmutation .price\nevent imux:build.done'
     const { triggers, errors } = parseTriggers(text)
     expect(errors).toEqual([])
     expect(formatTriggers(triggers)).toBe(text)

@@ -10,3 +10,4 @@ coverage/
 plans/
 PLAN.md
 *.plan.md
+.claude/plans/

@@ -1,5 +1,5 @@
 // The background: the script store, the runtime in pages, the FDC3 agent and
-// the mesh node, joined up.
+// the imux session (through imux's native host), joined up.
 //
 // Every listener is added here at the top, before anything is awaited: the
 // browser wakes a sleeping background (Chrome's service worker, Firefox's
@@ -9,7 +9,8 @@
 import browser from 'webextension-polyfill'
 import { Store } from '../scripts/store.js'
 import { ScriptHost, type Emitted } from '../scripts/host.js'
-import { MeshNode, type Audit } from '../mesh/node.js'
+import { ImuxSession, type Audit } from '../imux/session.js'
+import { fromSession, named, type Theme } from '../shared/themes.js'
 import { methods } from './methods.js'
 import { Streams } from './streams.js'
 import { DesktopAgent } from '../fdc3/agent.js'
@@ -32,7 +33,7 @@ const tell = (message: Tell): void => {
 interface Parts {
   host: ScriptHost
   agent: DesktopAgent
-  mesh: MeshNode
+  imux: ImuxSession
   answer(ask: Ask): Promise<unknown>
   fdc3Hello(sender: browser.Runtime.MessageSender): Promise<boolean>
   settingsChanged(next: Settings): void
@@ -47,49 +48,79 @@ async function start(): Promise<Parts> {
   const streams = new Streams()
   const audit: Audit[] = []
 
-  const key = await MeshNode.key(
-    () => store.kvGet<Uint8Array>('mesh.key'),
-    (bytes) => store.kvSet('mesh.key', bytes),
+  const imux = new ImuxSession()
+  imux.provide(
+    methods({
+      store,
+      host,
+      streams,
+      settings: () => settings,
+      version,
+      session: () => ({ session: imux.status().session, service: imux.status().service }),
+    }),
   )
-  const mesh: MeshNode = new MeshNode(
-    key,
-    methods({ store, host, streams, settings: () => settings, version, peerId: () => mesh.peerId }),
-  )
-  let fdc3Topics: string[] = []
-  const meshTopics = (): string[] => [...new Set([...settings.topics, ...fdc3Topics])]
 
   let scriptsCache = await store.list()
-  const scriptsByIntent = (intent: string): { id: string; name: string }[] =>
-    scriptsCache.filter((s) => s.enabled && s.kind === 'action' && s.intents.includes(intent)).map((s) => ({ id: s.id, name: s.name }))
+  const actionsFor = (intent: string) => scriptsCache.filter((s) => s.enabled && s.kind === 'action' && s.intents.includes(intent))
 
   const agent = new DesktopAgent({
     version,
-    scriptsFor: scriptsByIntent,
+    service: () => imux.service,
+    call: (method, params) => imux.call(method, params),
     scriptIntents: () => [...new Set(scriptsCache.flatMap((s) => (s.kind === 'action' && s.enabled ? s.intents : [])))],
+    scriptFor: (intent) => actionsFor(intent).map((s) => ({ id: s.id, name: s.name }))[0],
     runScript: (id, params) => host.run(id, params),
-    publish: (topic, data) => mesh.publish(topic, data),
-    wantTopics: (topics) => {
-      fdc3Topics = topics
-      mesh.setTopics(meshTopics())
-    },
     heard: (context, channelId) => host.event(`fdc3:${context.type}`, { context, channel: channelId }),
   })
+  const subscribe = (): void => imux.subscribe([...settings.topics, ...agent.topics(), 'session.theme', 'session.reload'])
+
+  // The session's theme, for the pages: asked for once joined, and again when it changes.
+  let sessionTheme: Theme | null = null
+  const fetchTheme = async (): Promise<void> => {
+    sessionTheme = await imux.call('session.theme', {}).then(fromSession, () => null)
+    tell({ tell: 'imux.theme' })
+  }
+  const theme = (): Theme => (settings.theme ? named(settings.theme) : (sessionTheme ?? named('tron')))
+
+  /** Publishes in the session; nothing when not joined to one. */
+  const publish = (topic: string, data: unknown): void => {
+    try {
+      imux.publish(topic, data)
+    } catch {
+      // not joined: no one to tell
+    }
+  }
 
   store.onChange((change) => {
-    void store.list().then((list) => (scriptsCache = list))
+    void store.list().then((list) => {
+      scriptsCache = list
+      if (imux.status().state === 'on') void agent.syncScriptIntents().catch((err: Error) => console.warn("imux: scripts' intents:", err.message))
+    })
     tell({ tell: 'scripts.changed' })
     const id = change.kind === 'put' ? change.script.id : change.id
     const by = change.kind === 'put' ? change.script.updatedBy : change.by
-    void mesh.publish('browser.script.changed', { browser: settings.name, id, kind: change.kind, by }).catch(() => undefined)
+    publish(`${imux.service}.script.changed`, { id, kind: change.kind, by })
   })
 
-  mesh.onAudit((entry) => {
+  imux.onAudit((entry) => {
     audit.push(entry)
     if (audit.length > 500) audit.splice(0, audit.length - 500)
   })
-  mesh.onEvent((event) => {
-    if (event.topic.startsWith('fdc3.channel.')) agent.fromMesh(event.data, event.from, event.topic)
-    host.event(`mesh:${event.topic}`, { data: event.data, from: event.from })
+  imux.onEvent((topic, data) => {
+    // The event carries the colours; a reload may have changed them.
+    if (topic === 'session.theme') {
+      sessionTheme = fromSession(data) ?? sessionTheme
+      tell({ tell: 'imux.theme' })
+    } else if (topic === 'session.reload') void fetchTheme()
+    if (topic.startsWith('fdc3.')) agent.fromSession(topic, data)
+    else host.event(`imux:${topic}`, data)
+  })
+  imux.onState((status) => {
+    tell({ tell: 'imux.changed' })
+    if (status.state === 'on') {
+      void agent.joined()
+      void fetchTheme()
+    }
   })
 
   host.onEmit((emitted: Emitted) => void route(emitted))
@@ -105,7 +136,11 @@ async function start(): Promise<Parts> {
       await agent.fromScript(e.dest.fdc3Channel, context, e.id).catch((err: Error) => problems.push(err.message))
     }
     if (e.dest.topic) {
-      await mesh.publish(e.dest.topic, { script: e.id, url: e.url, data: e.data }).catch((err: Error) => problems.push(err.message))
+      try {
+        imux.publish(e.dest.topic, { script: e.id, url: e.url, data: e.data })
+      } catch (err) {
+        problems.push((err as Error).message)
+      }
     }
     if (e.dest.stream) streams.push(e.dest.stream, { atMs: e.atMs, script: e.id, url: e.url, data: e.data })
     for (const problem of problems) tell({ tell: 'log', id: e.id, line: { level: 'warn', text: `emit: ${problem}`, atMs: Date.now() } })
@@ -146,13 +181,21 @@ async function start(): Promise<Parts> {
         return host.matching(ask.url).map((s) => ({ id: s.id, name: s.name, kind: s.kind }))
       case 'tabs.list':
         return (await browser.tabs.query({})).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active }))
-      case 'mesh.status':
-        return mesh.status()
-      case 'mesh.reconnect':
-        await mesh.connect()
-        return mesh.status()
-      case 'mesh.audit':
+      case 'imux.status':
+        return imux.status()
+      case 'imux.reconnect':
+        imux.reconnect()
+        return imux.status()
+      case 'imux.audit':
         return [...audit].reverse()
+      case 'imux.theme':
+        return theme()
+      case 'imux.read':
+        // Asked by the terminal page (asks are answered for the extension's own
+        // pages alone): only what it draws from, and while terminals are on.
+        if (!settings.terminals) throw new Error('terminals are off in Options')
+        if (ask.method !== 'pane.list' && ask.method !== 'pane.read') throw new Error(`not ${String(ask.method)}`)
+        return imux.call(ask.method, ask.params)
       case 'userscripts.status': {
         const { why } = await userScripts()
         return { available: why === undefined, why: why ?? null }
@@ -177,28 +220,24 @@ async function start(): Promise<Parts> {
 
   await host.start()
   await syncRelay().catch((err: Error) => console.error('imux: the FDC3 relay:', err.message))
-  fdc3Topics = agent.topics()
-  mesh.setTopics(meshTopics())
-  await mesh.setNodes(settings.nodes)
-  // The mesh comes up on its own time: pages and scripts need not wait for it.
-  void mesh
-    .start()
-    .then(() => tell({ tell: 'mesh.changed' }))
-    .catch((err: Error) => console.error('imux: the mesh did not start:', err))
+  // Started first: the FDC3 topics it subscribes to carry its name.
+  imux.start(settings.session || null, settings.name)
+  subscribe()
 
   return {
     host,
     agent,
-    mesh,
+    imux,
     answer,
     fdc3Hello,
     syncRelay,
-    publish: (topic, data) => void mesh.publish(topic, { browser: settings.name, ...(data as object) }).catch(() => undefined),
+    publish: (topic, data) => publish(`${imux.service}.${topic}`, data),
     settingsChanged(next) {
       settings = next
+      tell({ tell: 'imux.theme' })
       void syncRelay().catch((err: Error) => console.error('imux: the FDC3 relay:', err.message))
-      void mesh.setNodes(settings.nodes).then(() => tell({ tell: 'mesh.changed' }))
-      mesh.setTopics(meshTopics())
+      imux.start(settings.session || null, settings.name)
+      subscribe()
     },
   }
 }
@@ -248,30 +287,30 @@ function listenToUserScripts(): void {
 }
 listenToUserScripts()
 
-// Browser events: for scripts' triggers, and for the mesh.
+// Browser events: for scripts' triggers, and published in the session as browser.NAME.tab.*.
 browser.tabs.onActivated.addListener(({ tabId, windowId }) => when((p) => p.host.event('tabs.activated', { tabId, windowId })))
 browser.tabs.onCreated.addListener((tab) =>
   when((p) => {
     p.host.event('tabs.created', { tabId: tab.id, url: tab.url })
-    p.publish('browser.tab.opened', { tab: tab.id, url: tab.url })
+    p.publish('tab.opened', { tab: tab.id, url: tab.url })
   }),
 )
 browser.tabs.onRemoved.addListener((tabId) =>
   when((p) => {
     p.host.event('tabs.removed', { tabId })
-    p.publish('browser.tab.closed', { tab: tabId })
+    p.publish('tab.closed', { tab: tabId })
   }),
 )
 browser.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status !== 'complete') return
   when((p) => {
     p.host.event('tabs.loaded', { tabId, url: tab.url, title: tab.title })
-    p.publish('browser.tab.navigated', { tab: tabId, url: tab.url, title: tab.title })
+    p.publish('tab.navigated', { tab: tabId, url: tab.url, title: tab.title })
   })
 })
 browser.windows.onFocusChanged.addListener((windowId) => when((p) => p.host.event('windows.focused', { windowId })))
 
-// Settings change: the mesh follows.
+// Settings change: the session follows.
 onChanged((next) => when((p) => p.settingsChanged(next)))
 const permissionsChanged = (): void => {
   listenToUserScripts()
@@ -280,10 +319,10 @@ const permissionsChanged = (): void => {
 browser.permissions.onAdded.addListener(permissionsChanged)
 browser.permissions.onRemoved.addListener(permissionsChanged)
 
-// A background put to sleep loses its connections: an alarm wakes it, and they come back.
+// A background put to sleep loses its connection: an alarm wakes it, and it comes back.
 void browser.alarms.get(RECONNECT).then((alarm) => {
   if (!alarm) void browser.alarms.create(RECONNECT, { periodInMinutes: 1 })
 })
 browser.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === RECONNECT) when((p) => p.mesh.connect().then(() => tell({ tell: 'mesh.changed' })))
+  if (alarm.name === RECONNECT) when((p) => p.imux.reconnect())
 })

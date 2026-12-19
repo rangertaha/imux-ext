@@ -1,5 +1,11 @@
 {
   "minimum_chrome_version": "138",
-  "background": { "service_worker": "background.js", "type": "module" },
-  "permissions": ["storage", "tabs", "scripting", "alarms", "userScripts"]
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "userScripts"
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzZy1WUfhPZKflRHCGmrP4U/DzEwlGFEp1SUY4agFyayLv8yAZMcuQ52QxQA/SFuTJ1zVcImU6K6XM/WAbrbeNGMmi14Nxof19sY7/34QUEl7V0eGf4J9rJNzXuwaJtfe2GgCI76zRaOLOIakTm5akXJRC9vXiVNAKWz5oGsJ4U7x3EX+nt7JdyCdUjqrOOs020slEGlW07IfaO9u8CiokrYOStk/c5vteadM/fDTE13uIMY2PdWUJNhUoRW8yx+mVVJ56I0lPWgmTmN2omfLmhx6SSgrNtswxWsAvEAs6akm3KzU6BO18aKEpOHgQdg9SD8giMxUVeDyjTgAN805kwIDAQAB"
 }

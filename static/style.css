@@ -1,73 +1,137 @@
+/* The extension's pages, drawn as imux draws: the theme's colours (set from
+   the session's by the page; tron's until then), panes with rounded borders
+   and their titles in them, the focused pane in the focused colour. */
+
 :root {
-  color-scheme: light dark;
-  --bg: #fbfbfa;
-  --fg: #1d1d1b;
-  --muted: #6b6b66;
-  --line: #deded8;
-  --panel: #ffffff;
-  --accent: #2f6f4f;
-  --error: #b3261e;
-  --warn: #8a5a00;
-  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color-scheme: dark;
+  --focused: #39ff14;
+  --selected: #39ff14;
+  --unfocused: #2f8a99;
+  --indicator: #ff9a1f;
+  --scope: #7df9ff;
+  --ground: #05070a;
+  --tabs: #0b2a33;
+  --heading: #101c24;
+  --column: #0d1f27;
+  --text: #d8f6ff;
+  --muted: #7a9aa8;
+  --mode: #ff9a1f;
+  --danger: #ff4d5e;
+  --warning: #ff9a1f;
+  --ok: #3dff9a;
+  --info: #4d9dff;
+  --new: #4fc3ff;
+  --mono: ui-monospace, 'JetBrains Mono', 'Cascadia Code', 'DejaVu Sans Mono', monospace;
+  font: 13px/1.45 var(--mono);
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #181816; --fg: #e8e8e3; --muted: #9a9a92; --line: #33332f; --panel: #1f1f1c; --accent: #6fbf8f; --error: #f2b8b5; --warn: #e9c46a; }
-}
+
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); }
-h1 { font-size: 16px; margin: 0; }
-h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 6px; }
-button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); cursor: pointer; }
-button:hover { border-color: var(--muted); }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
-input, select, textarea { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); width: 100%; }
-textarea { font-family: ui-monospace, 'JetBrains Mono', monospace; font-size: 12px; resize: vertical; }
-input[type=checkbox] { width: auto; }
-label { display: block; font-size: 12px; color: var(--muted); margin-top: 8px; }
-label.check { display: flex; gap: 6px; align-items: center; color: var(--fg); font-size: 14px; }
-pre, code { font-family: ui-monospace, 'JetBrains Mono', monospace; font-size: 12px; }
-pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+body { margin: 0; background: var(--ground); color: var(--text); }
+::selection { background: var(--tabs); }
+a { color: var(--info); }
+code, pre { font-family: var(--mono); font-size: 12px; }
+pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; }
+code { color: var(--scope); }
+h3 { font-size: 12px; font-weight: normal; color: var(--muted); margin: 12px 0 4px; }
+p { margin: 6px 0; }
 ul { list-style: none; margin: 0; padding: 0; }
-small { color: var(--muted); }
-.ok { color: var(--accent); }
-.error, .refused { color: var(--error); }
-.problems { color: var(--error); white-space: pre-wrap; font-size: 12px; }
-.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.grow { flex: 1; }
-.kind { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; font-size: 11px; font-weight: 600; color: var(--bg); background: var(--accent); }
-.kind.emitter { background: var(--warn); }
-.off { color: var(--muted); text-decoration: line-through; }
-.empty { color: var(--muted); }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
-.dot.on { background: var(--accent); }
+.muted { color: var(--muted); }
+.ok { color: var(--ok); }
+.grow { flex: 1; min-width: 0; }
+.row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 
-/* Editor */
-.editor { display: grid; grid-template-columns: 240px 1fr 380px; height: 100vh; }
-.editor > * { overflow: auto; padding: 12px; }
-.editor aside { border-right: 1px solid var(--line); }
-.editor .tester { border-left: 1px solid var(--line); }
-#list li { display: flex; gap: 6px; align-items: center; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
-#list li small { margin-left: auto; }
-#list li:hover { background: var(--panel); }
-#list li.on { background: var(--panel); outline: 1px solid var(--line); }
-#code { border: 1px solid var(--line); border-radius: 6px; margin-top: 8px; min-height: 320px; }
-#code .cm-editor { height: 100%; min-height: 320px; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
-.banner { background: var(--panel); border: 1px solid var(--warn); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
-#result { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; min-height: 40px; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; }
-.log { font-family: ui-monospace, monospace; font-size: 12px; border-bottom: 1px solid var(--line); padding: 2px 0; white-space: pre-wrap; }
-.log.warn { color: var(--warn); }
-.log.error { color: var(--error); }
-#emits pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; margin-bottom: 4px; }
-#history li { font-size: 12px; padding: 2px 0; }
+/* Controls: the unfocused colour at rest, the focused one when they have it. */
+button, .file {
+  font: inherit; color: var(--text); background: var(--heading);
+  border: 1px solid var(--unfocused); border-radius: 4px; padding: 2px 10px; cursor: pointer;
+}
+button:hover, .file:hover { border-color: var(--scope); }
+button:focus-visible, input:focus, select:focus, textarea:focus { outline: none; border-color: var(--focused); }
+button.primary { background: var(--focused); border-color: var(--focused); color: var(--ground); }
+button.danger { border-color: var(--danger); color: var(--danger); }
+.file input { display: none; }
+input, select, textarea {
+  font: inherit; width: 100%; color: var(--text); background: var(--ground);
+  border: 1px solid var(--unfocused); border-radius: 4px; padding: 3px 6px;
+}
+input:disabled { color: var(--muted); }
+textarea { resize: vertical; }
+input[type=checkbox] { width: auto; accent-color: var(--focused); }
+label { display: block; font-size: 12px; color: var(--muted); margin-top: 8px; }
+label.check { display: flex; gap: 6px; align-items: center; color: var(--text); margin-top: 6px; }
 
-/* Popup */
-.popup { width: 340px; padding: 12px; }
-.popup li { display: flex; gap: 6px; align-items: center; padding: 3px 0; }
-.popup li span:nth-child(2) { flex: 1; }
-.popup #result { margin-top: 8px; max-height: 160px; overflow: auto; }
+/* A pane: its title in the top border. */
+.pane {
+  position: relative; border: 1px solid var(--unfocused); border-radius: 8px;
+  padding: 12px 12px 10px; margin-top: 14px; min-width: 0;
+}
+.pane.focused { border-color: var(--focused); }
+.pane > header {
+  position: absolute; top: -10px; left: 10px; right: 10px;
+  display: flex; align-items: center; gap: 8px; pointer-events: none;
+}
+.pane > header .title { background: var(--ground); color: var(--unfocused); padding: 0 6px; font-weight: bold; }
+.pane.focused > header .title { color: var(--focused); }
+.pane > header .actions { margin-left: auto; display: flex; gap: 6px; align-items: center; background: var(--ground); padding: 0 4px; pointer-events: auto; }
+.pane > header .actions label.check { margin: 0; }
 
-/* Options */
-.options { max-width: 820px; margin: 0 auto; padding: 20px; }
-.node { display: grid; grid-template-columns: 120px 1fr 110px auto; gap: 6px; margin-bottom: 6px; }
-#audit li { font-family: ui-monospace, monospace; font-size: 12px; }
+/* The bar: the session's chip, as imux's bar shows the mode and the session. */
+.bar { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+.brand { color: var(--focused); }
+.chip { display: inline-flex; gap: 6px; align-items: center; padding: 0 8px; border-radius: 4px; background: var(--tabs); color: var(--text); }
+.chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.chip.on .dot { background: var(--ok); }
+.chip.connecting .dot { background: var(--warning); }
+.chip.missing { background: var(--danger); color: var(--ground); }
+.chip.missing .dot { background: var(--ground); }
+
+/* Lists: the selected row in the selected colour. */
+.list li { display: flex; gap: 8px; align-items: center; padding: 3px 6px; border-radius: 4px; }
+.list.scripts li { cursor: pointer; }
+.list.scripts li:hover { background: var(--column); }
+.list li.on, .list.scripts li.on:hover { background: var(--selected); color: var(--ground); }
+.list li.on .muted, .list li.on .kind { color: var(--ground); border-color: var(--ground); }
+.list li .off { color: var(--muted); text-decoration: line-through; }
+.list.audit li.refused { color: var(--warning); }
+.kind { font-size: 11px; border: 1px solid; border-radius: 3px; padding: 0 4px; }
+.kind.action { color: var(--indicator); }
+.kind.emitter { color: var(--scope); }
+
+.problems { color: var(--danger); white-space: pre-wrap; }
+.banner { border: 1px solid var(--warning); color: var(--warning); border-radius: 4px; padding: 6px 8px; margin-bottom: 8px; }
+.result.ok { color: var(--ok); }
+.result.error { color: var(--danger); }
+.log { font-size: 12px; }
+.log.warn { color: var(--warning); }
+.log.error { color: var(--danger); }
+.help pre { color: var(--focused); background: var(--heading); padding: 6px 8px; border-radius: 4px; }
+
+/* The popup. */
+body.page-popup { width: 380px; padding: 6px 10px 12px; }
+
+/* Options. */
+.options { max-width: 720px; margin: 0 auto; padding: 12px 16px 32px; }
+.options .save { margin-top: 16px; }
+
+/* The editor: scripts, the script, the tester. */
+body.page-editor { height: 100vh; overflow: hidden; }
+.editor { display: grid; grid-template-columns: 240px minmax(0, 1fr) 340px; gap: 12px; height: 100vh; padding: 14px 12px 12px; }
+/* The pane's body scrolls, not the pane: its title stays in its border. */
+.editor > .pane { display: flex; flex-direction: column; min-height: 0; }
+.editor > .pane > .body { flex: 1; min-height: 0; overflow: auto; }
+.editor .main > .body { display: flex; flex-direction: column; }
+.editor .form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.editor .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.editor .code { flex: 1; min-height: 240px; margin-top: 10px; border: 1px solid var(--unfocused); border-radius: 4px; overflow: hidden; }
+.editor .code .cm-editor { height: 100%; }
+.editor .code .cm-focused { outline: none; }
+.editor .history { margin-top: 8px; }
+
+/* Terminals: the panes and the session whole. */
+body.page-terminal { height: 100vh; overflow: hidden; }
+.terminals { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; height: 100vh; padding: 14px 12px 12px; }
+.terminals > .pane { display: flex; flex-direction: column; min-height: 0; }
+.terminals > .pane > .body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.term.fill { flex: 1; min-height: 0; }
+.term.fixed { align-self: flex-start; }
+.term .xterm { padding: 4px; }

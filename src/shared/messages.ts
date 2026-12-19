@@ -47,9 +47,12 @@ export type Ask =
   | { ask: 'scripts.test'; code: string; kind: ScriptKind; tabId: number; params?: unknown; id?: string }
   | { ask: 'scripts.matching'; url: string }
   | { ask: 'tabs.list' }
-  | { ask: 'mesh.status' }
-  | { ask: 'mesh.reconnect' }
-  | { ask: 'mesh.audit' }
+  | { ask: 'imux.status' }
+  | { ask: 'imux.reconnect' }
+  | { ask: 'imux.audit' }
+  | { ask: 'imux.theme' }
+  /** The terminal page's reads of the session: its panes, and a pane's screen. */
+  | { ask: 'imux.read'; method: 'pane.list' | 'pane.read'; params: unknown }
   | { ask: 'userscripts.status' }
   | { ask: 'stream.read'; name: string; since?: number }
 
@@ -60,4 +63,5 @@ export type Tell =
   | { tell: 'scripts.changed' }
   | { tell: 'emitted'; id: string; data: unknown; runId?: string; atMs: number }
   | { tell: 'log'; id: string; line: LogLine; runId?: string }
-  | { tell: 'mesh.changed' }
+  | { tell: 'imux.changed' }
+  | { tell: 'imux.theme' }

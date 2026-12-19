@@ -47,7 +47,7 @@ export function parseTriggers(text: string): { triggers: Trigger[]; errors: stri
         else triggers.push({ on: 'mutation', selector: arg })
         break
       case 'event':
-        if (arg === '') errors.push(`line ${i + 1}: event NAME (tabs.activated, mesh:TOPIC, fdc3:TYPE)`)
+        if (arg === '') errors.push(`line ${i + 1}: event NAME (tabs.activated, imux:TOPIC, fdc3:TYPE)`)
         else triggers.push({ on: 'event', name: arg })
         break
       default:

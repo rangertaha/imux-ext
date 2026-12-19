@@ -1,9 +1,10 @@
-// The methods the browser answers on the mesh (`browser.*`), each with the
-// least role a node needs to call it.
+// The methods the browser provides in the imux session (`browser.NAME.*`,
+// named here without that), each with the least role a caller needs: the
+// session's services, and through its mesh, other nodes.
 
 import browser from 'webextension-polyfill'
-import type { Method, MethodHandler } from '../mesh/node.js'
-import type { Role } from '../mesh/guard.js'
+import type { Method, MethodHandler } from '../imux/session.js'
+import type { Role } from '../shared/roles.js'
 import type { Store } from '../scripts/store.js'
 import type { ScriptHost } from '../scripts/host.js'
 import type { Settings } from '../shared/settings.js'
@@ -16,7 +17,7 @@ export interface MethodContext {
   streams: Streams
   settings: () => Settings
   version: string
-  peerId: () => string
+  session: () => { session: string | null; service: string | null }
 }
 
 const MOST_TEXT = 1 << 20
@@ -51,13 +52,13 @@ export function methods(ctx: MethodContext): Map<string, Method> {
       },
     })
   }
-  const editing = (): string | null => (ctx.settings().remoteEdit ? null : 'editing scripts from the mesh is off in this browser')
-  const running = (): string | null => (ctx.settings().remoteRun ? null : 'running from the mesh is off in this browser')
-  const reading = (): string | null => (ctx.settings().pageRead ? null : 'reading pages from the mesh is off in this browser')
+  const editing = (): string | null => (ctx.settings().remoteEdit ? null : 'editing scripts from imux is off in this browser')
+  const running = (): string | null => (ctx.settings().remoteRun ? null : 'running from imux is off in this browser')
+  const reading = (): string | null => (ctx.settings().pageRead ? null : 'reading pages from imux is off in this browser')
 
-  add('browser.info', 'viewer', async () => ({
+  add('info', 'viewer', async () => ({
     name: ctx.settings().name,
-    peer: ctx.peerId(),
+    ...ctx.session(),
     version: ctx.version,
     userAgent: navigator.userAgent,
     scriptsAvailable: ctx.host.unavailable ?? true,
@@ -66,21 +67,20 @@ export function methods(ctx: MethodContext): Map<string, Method> {
     pageRead: ctx.settings().pageRead,
   }))
 
-  add('browser.methods', 'viewer', async () => [...table].map(([name, m]) => ({ name, role: m.role })))
+  add('methods', 'viewer', async () => [...table].map(([name, m]) => ({ name: `${ctx.session().service ?? 'browser'}.${name}`, role: m.role })))
 
   // Scripts.
-  add('browser.script.list', 'viewer', async () =>
+  add('script.list', 'viewer', async () =>
     (await ctx.store.list()).map(({ code: _code, ...rest }) => ({ ...rest, bytes: _code.length })),
   )
-  add('browser.script.get', 'viewer', async (params) => {
+  add('script.get', 'viewer', async (params) => {
     const id = text(object(params), 'id')
     const script = await ctx.store.get(id)
     if (!script) throw new Error(`no script ${id}`)
     return script
   })
-  add('browser.script.versions', 'viewer', async (params) => ctx.store.versions(text(object(params), 'id')))
-  add(
-    'browser.script.put',
+  add('script.versions', 'viewer', async (params) => ctx.store.versions(text(object(params), 'id')))
+  add('script.put',
     'operator',
     async (params, caller) => {
       const p = object(params)
@@ -90,14 +90,12 @@ export function methods(ctx: MethodContext): Map<string, Method> {
     },
     editing,
   )
-  add(
-    'browser.script.delete',
+  add('script.delete',
     'operator',
     async (params, caller) => ({ deleted: await ctx.store.delete(text(object(params), 'id'), caller.name) }),
     editing,
   )
-  add(
-    'browser.script.run',
+  add('script.run',
     'operator',
     async (params) => {
       const p = object(params)
@@ -105,8 +103,7 @@ export function methods(ctx: MethodContext): Map<string, Method> {
     },
     running,
   )
-  add(
-    'browser.script.test',
+  add('script.test',
     'operator',
     async (params) => {
       const p = object(params)
@@ -118,19 +115,19 @@ export function methods(ctx: MethodContext): Map<string, Method> {
     // It runs code in a page: as much running as it is editing.
     () => editing() ?? running(),
   )
-  add('browser.script.matching', 'viewer', async (params) =>
+  add('script.matching', 'viewer', async (params) =>
     ctx.host.matching(text(object(params), 'url')).map((s) => ({ id: s.id, name: s.name, kind: s.kind })),
   )
 
   // Streams emitters keep.
-  add('browser.stream.list', 'viewer', async () => ctx.streams.list())
-  add('browser.stream.read', 'viewer', async (params) => {
+  add('stream.list', 'viewer', async () => ctx.streams.list())
+  add('stream.read', 'viewer', async (params) => {
     const p = object(params)
     return ctx.streams.read(text(p, 'name'), int(p, 'since') ?? 0, int(p, 'limit') ?? 500)
   })
 
   // Tabs.
-  add('browser.tabs', 'viewer', async () =>
+  add('tabs', 'viewer', async () =>
     (await browser.tabs.query({})).map((t) => ({
       id: t.id,
       window: t.windowId,
@@ -140,8 +137,7 @@ export function methods(ctx: MethodContext): Map<string, Method> {
       status: t.status,
     })),
   )
-  add(
-    'browser.open',
+  add('open',
     'operator',
     async (params) => {
       const p = object(params)
@@ -152,8 +148,7 @@ export function methods(ctx: MethodContext): Map<string, Method> {
     },
     running,
   )
-  add(
-    'browser.close',
+  add('close',
     'operator',
     async (params) => {
       const id = int(object(params), 'tab')
@@ -163,8 +158,7 @@ export function methods(ctx: MethodContext): Map<string, Method> {
     },
     running,
   )
-  add(
-    'browser.focus',
+  add('focus',
     'operator',
     async (params) => {
       const id = int(object(params), 'tab')
@@ -175,8 +169,7 @@ export function methods(ctx: MethodContext): Map<string, Method> {
     },
     running,
   )
-  add(
-    'browser.read',
+  add('read',
     'operator',
     async (params) => {
       const id = int(object(params), 'tab')
@@ -195,8 +188,7 @@ export function methods(ctx: MethodContext): Map<string, Method> {
     },
     reading,
   )
-  add(
-    'browser.screenshot',
+  add('screenshot',
     'operator',
     async (params) => {
       const id = int(object(params), 'tab')

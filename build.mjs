@@ -14,19 +14,25 @@ const production = !args.has('--watch')
 const entries = [
   // The background and the extension's pages: modules.
   { in: 'src/background/index.ts', out: 'background', format: 'esm' },
-  { in: 'src/ui/editor.ts', out: 'editor', format: 'esm' },
-  { in: 'src/ui/popup.ts', out: 'popup', format: 'esm' },
-  { in: 'src/ui/options.ts', out: 'options', format: 'esm' },
+  { in: 'src/ui/editor.tsx', out: 'editor', format: 'esm' },
+  { in: 'src/ui/popup.tsx', out: 'popup', format: 'esm' },
+  { in: 'src/ui/options.tsx', out: 'options', format: 'esm' },
+  { in: 'src/ui/terminal.tsx', out: 'terminal', format: 'esm' },
   // Put in pages: classic scripts.
   { in: 'src/runtime/runtime.ts', out: 'runtime', format: 'iife' },
   { in: 'src/fdc3/relay.ts', out: 'fdc3-relay', format: 'iife' },
   { in: 'src/fdc3/page.ts', out: 'fdc3-page', format: 'iife' },
 ]
 
+// A browser's manifest over the base: objects merged, permission lists
+// joined (a browser's adds to the base's, never drops one), other values its own.
+const JOINED = new Set(['permissions', 'optional_permissions', 'host_permissions', 'optional_host_permissions'])
+
 function merge(base, extra) {
   const out = { ...base }
   for (const [key, value] of Object.entries(extra)) {
-    out[key] = value && typeof value === 'object' && !Array.isArray(value) && base[key] ? merge(base[key], value) : value
+    if (JOINED.has(key) && Array.isArray(value)) out[key] = [...new Set([...(base[key] ?? []), ...value])]
+    else out[key] = value && typeof value === 'object' && !Array.isArray(value) && base[key] ? merge(base[key], value) : value
   }
   return out
 }
@@ -59,6 +65,7 @@ async function contexts(target) {
         sourcemap: production ? false : 'inline',
         legalComments: 'linked',
         define: { 'process.env.NODE_ENV': production ? '"production"' : '"development"' },
+        jsx: 'automatic',
         logLevel: 'warning',
       }),
     ),
