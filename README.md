@@ -132,7 +132,7 @@ $ make watch        # rebuild on change
 $ make help
 ```
 
-CI runs only on release tags and by hand; `make check` is what to run before
+CI runs only when it is started by hand; `make check` is what to run before
 pushing.
 
 ## License
